@@ -88,9 +88,13 @@ def mac(name):
 def number(name, default):
     raw = settings.get(name) or str(default)
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
-        fail(f"{name}={raw!r} in .env is not a number.")
+        value = 0.0
+    # Zero or negative watts would turn every "shed" into a wrong run level.
+    if not 0 < value < float("inf"):
+        fail(f"{name}={raw!r} in .env is not a positive number.")
+    return value
 
 
 ssid = settings.get("WIFI_SSID", "")

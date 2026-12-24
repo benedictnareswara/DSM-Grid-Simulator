@@ -200,7 +200,9 @@ export class Simulator {
       this.hub.broadcastStatus(this.getStatus());
     } catch (err) {
       console.error("[Simulator] Error:", err);
-      this.running = false;
+      this.stop();
+      // Without this every dashboard goes on showing a run that has died.
+      this.hub.broadcastStatus(this.getStatus());
     }
   }
 }

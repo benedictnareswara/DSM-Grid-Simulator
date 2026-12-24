@@ -185,3 +185,8 @@ export function defaultWindowMinutes(
 ): number | null {
   return model?.throttle_window_minutes_by_severity[severity] ?? null;
 }
+
+/** The alert's title without the pictograph the engine puts in front, which a screen reader would spell out. */
+export function plainTitle(title: string): string {
+  return title.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, "");
+}

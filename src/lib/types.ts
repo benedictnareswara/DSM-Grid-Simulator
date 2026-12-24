@@ -96,6 +96,8 @@ export interface DSMAlert {
   target_reduction_w?: number | null;
   /** Set by backend autopush. */
   auto_push_status?: "sent" | "esp32_offline" | null;
+  /** Client-side only: epoch ms the gateway delivered this, for the speed bonus and the closing time. */
+  received_at?: number;
 }
 
 export interface DSMResponse {

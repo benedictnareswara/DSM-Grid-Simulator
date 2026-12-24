@@ -22,14 +22,6 @@ export function shedKwh(alert: DSMAlert): number {
   return alert.expected_shed_kwh ?? 0;
 }
 
-/** The best speed bonus still available, for nudging a household to answer now. */
-export function topSpeedBonus(
-  model: IncentiveModel | null
-): { multiplier: number; label: string } | null {
-  const best = model?.response_bonus_tiers?.[0];
-  return best ? { multiplier: best.multiplier, label: best.label } : null;
-}
-
 /** "1.25×" — trailing zeros dropped, because "1.10×" reads as more precision than this has. */
 export function multiplier(value: number | null | undefined): string {
   if (!value || value === 1) return "";
@@ -94,12 +86,23 @@ function causeFor(
 }
 
 /** The one question this app exists to answer: is right now a good time to use power? */
-export function getVerdict(state: GridState | null): Verdict {
+export function getVerdict(state: GridState | null, connected: boolean): Verdict {
+  // Old readings are no basis for advice about right now.
+  if (!connected) {
+    return {
+      level: "unknown",
+      headline: state ? "Connection lost" : "Connecting…",
+      detail: state
+        ? "Trying again. The figures below are from before it dropped."
+        : "Waiting to reach the server.",
+      cause: null,
+    };
+  }
   if (!state?.parameters) {
     return {
       level: "unknown",
-      headline: "Connecting…",
-      detail: "Waiting for live readings from the grid.",
+      headline: "No readings yet",
+      detail: "They appear while your grid operator has the simulation running.",
       cause: null,
     };
   }

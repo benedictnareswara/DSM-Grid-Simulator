@@ -324,16 +324,6 @@ export interface PushedAlertMessage {
   alert: DSMAlert;
 }
 
-/** Tracks an alert + the action the consumer took */
-export interface AlertLogEntry {
-  alert: DSMAlert;
-  action: "accepted" | "declined" | "pending";
-  actionAt?: string;
-  /** Whether this household's answer has made it through the gateway. */
-  delivery?: "sending" | "failed";
-  failedAction?: "accepted" | "declined";
-}
-
 /** The one value the controls switch on. */
 export type SimulationPhase = "idle" | "running" | "paused" | "finished";
 

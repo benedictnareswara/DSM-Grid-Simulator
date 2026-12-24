@@ -348,14 +348,43 @@
 
   /*
    * Icon-only appearance control stacks rather than sitting in a row — three pills side by side do
-   * not fit a 68px rail.
+   * not fit the collapsed rail.
    */
-  .ds-segment--icons {
+  .ds-sidebar:not(.ds-sidebar--open) .ds-segment--icons {
     grid-auto-flow: row;
     grid-auto-columns: auto;
+    border-radius: var(--r-lg);
   }
 
-  .ds-segment--icons::after {
+  .ds-sidebar:not(.ds-sidebar--open) .ds-segment--icons::after {
+    display: none;
+  }
+
+  /* The sliding pill is gone, so the pressed one has to show itself. */
+  .ds-sidebar:not(.ds-sidebar--open) .ds-segment--icons [aria-pressed="true"] {
+    background: var(--surface-3);
+    border-radius: var(--r);
+  }
+}
+
+@media (min-width: 701px) and (max-width: 1100px) {
+  /* "Up" alone could be about anything, so each badge keeps its name above it. */
+  .ds-sidebar__status {
+    gap: var(--sp-3);
+  }
+
+  .ds-sidebar__statrow {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ds-sidebar__statrow .ds-sidebar__statlabel,
+  .ds-sidebar__statrow .ds-sidebar__statvalue {
+    display: block;
+    font-size: var(--fs-2xs);
+  }
+
+  .ds-sidebar__statrow .ds-sidebar__statsub {
     display: none;
   }
 }
@@ -379,16 +408,23 @@
     padding: var(--sp-5) var(--sp-4);
     align-items: stretch;
     transform: translateX(-100%);
-    transition: transform var(--t);
-    box-shadow: var(--e3);
+    /* Hidden, not just off-screen, so Tab does not walk through a closed drawer. */
+    visibility: hidden;
+    transition: transform var(--t), visibility var(--t);
   }
 
   .ds-sidebar--open {
     transform: none;
+    visibility: visible;
+    box-shadow: var(--e3);
   }
 
   /* Open, it is the full rail again — the reason to open it is to read it. */
-  .ds-sidebar--open .ds-sidebar__wordmark,
+  .ds-sidebar--open .ds-sidebar__wordmark {
+    display: flex;
+    flex: 1;
+  }
+
   .ds-sidebar--open .ds-navitem__label,
   .ds-sidebar--open .ds-navitem__count,
   .ds-sidebar--open .ds-sidebar__statlabel,
@@ -628,6 +664,11 @@
   background: var(--surface);
   box-shadow: var(--e1);
   overflow: hidden;
+}
+
+/* Readings from before the connection dropped. */
+.ds-gauges--stale {
+  opacity: 0.65;
 }
 
 .ds-gauge {

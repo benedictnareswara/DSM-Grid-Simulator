@@ -4,6 +4,7 @@ import { and, desc, eq, isNotNull, isNull, lt } from "drizzle-orm";
 import type { DSMAlert } from "@/lib/types";
 import type { Conn, DB } from "../db/client";
 import { alertResponses, alerts, type AlertRow } from "../db/schema";
+import { DEFAULT_THROTTLE_WINDOW_MINUTES } from "../grid/constants";
 
 // Enough to cover the streak multiplier's cap with room to spare.
 const STREAK_LOOKBACK = 50;
@@ -41,6 +42,48 @@ function alertColumns(a: AlertLike) {
 function load(db: DB, alertId: string, tick: number | null | undefined): AlertRow | undefined {
   const where = tick != null ? and(eq(alerts.alertId, alertId), eq(alerts.tick, Math.trunc(tick))) : eq(alerts.alertId, alertId);
   return db.select().from(alerts).where(where).orderBy(desc(alerts.triggeredAt)).limit(1).get();
+}
+
+/** The alert as it goes on the wire, rebuilt from the stored row. Null if unknown or cleared by a reset. */
+export function storedAlert(db: DB, alertId: string, tick: number): DSMAlert | null {
+  const row = load(db, alertId, tick);
+  if (!row || row.clearedAt) return null;
+  return {
+    id: row.alertId,
+    tick: row.tick,
+    timestamp: row.timestamp,
+    severity: row.severity as DSMAlert["severity"],
+    parameter: row.parameter,
+    title: row.title,
+    message: row.message,
+    incentive: row.incentive ?? undefined,
+    value: row.value,
+    threshold: row.threshold,
+    reward_idr_per_kwh: row.rewardIdrPerKwh,
+    expected_shed_kwh: row.expectedShedKwh,
+    duration_minutes: row.durationMinutes,
+    target_reduction_w: row.targetReductionW,
+    auto_push_status: null,
+  };
+}
+
+/** Whether a household may answer: it must have been delivered, and its window must still be open. */
+export function answerability(db: DB, alertId: string, now = Date.now()): "open" | "closed" | "unknown" {
+  const row = deliveredAlert(db, alertId);
+  if (!row?.deliveredAt) return "unknown";
+  const windowMs = (row.durationMinutes ?? DEFAULT_THROTTLE_WINDOW_MINUTES) * 60_000;
+  return now < row.deliveredAt.getTime() + windowMs ? "open" : "closed";
+}
+
+/** The alert an answer refers to: only one the gateway delivered and no reset has cleared. */
+function deliveredAlert(db: Conn, alertId: string): AlertRow | undefined {
+  return db
+    .select()
+    .from(alerts)
+    .where(and(eq(alerts.alertId, alertId), isNotNull(alerts.deliveredAt), isNull(alerts.clearedAt)))
+    .orderBy(desc(alerts.deliveredAt))
+    .limit(1)
+    .get();
 }
 
 /** Insert the alert as triggered. Idempotent on (alert_id, tick). */
@@ -97,33 +140,45 @@ export function markPushed(
   }
 }
 
-/** Stamp delivered_at: the gateway confirmed it relayed this alert. */
-export function markDelivered(db: DB, alert: AlertLike): void {
+/**
+ * Stamp delivered_at: the gateway confirmed it relayed this alert. False means it must not go on to
+ * phones: there is no such alert, or it was ignored or cleared while the gateway had it.
+ */
+export function markDelivered(db: DB, alert: AlertLike): boolean {
   const alertId = String(alert.id ?? "");
-  if (!alertId) return;
+  if (!alertId) return false;
   try {
     const row = load(db, alertId, alert.tick);
-    if (!row || row.deliveredAt) return;
-    db.update(alerts).set({ deliveredAt: new Date() }).where(eq(alerts.id, row.id)).run();
+    if (!row || row.ignoredAt || row.clearedAt) return false;
+    if (!row.deliveredAt) db.update(alerts).set({ deliveredAt: new Date() }).where(eq(alerts.id, row.id)).run();
+    return true;
   } catch (err) {
     console.error("[DB] markDelivered failed:", err);
+    return false;
   }
 }
 
-/** Set or clear the operator's Ignore. Returns whether the alert exists. */
-export function markIgnored(db: DB, alertId: string, tick: number | null, ignoredBy: string | null, ignored = true): boolean {
-  if (!alertId) return false;
+/** Set or clear the operator's Ignore. A delivered alert is already on phones, so it can't be ignored. */
+export function markIgnored(
+  db: DB,
+  alertId: string,
+  tick: number | null,
+  ignoredBy: string | null,
+  ignored = true,
+): "ok" | "unknown" | "delivered" {
+  if (!alertId) return "unknown";
   try {
     const row = load(db, alertId, tick);
-    if (!row) return false;
+    if (!row) return "unknown";
+    if (ignored && row.deliveredAt) return "delivered";
     db.update(alerts)
       .set({ ignoredAt: ignored ? new Date() : null, ignoredBy: ignored ? ignoredBy : null })
       .where(eq(alerts.id, row.id))
       .run();
-    return true;
+    return "ok";
   } catch (err) {
     console.error("[DB] markIgnored failed:", err);
-    return false;
+    return "unknown";
   }
 }
 
@@ -144,27 +199,24 @@ function streakBefore(db: Conn, userId: string, when: Date): number {
   return streak;
 }
 
-/** Upsert this household's answer (one vote per household) and snapshot its streak. */
+/**
+ * Upsert this household's answer (one vote per household) and snapshot its streak. Returns whether
+ * there was a delivered alert to answer.
+ */
 export function recordResponse(
   db: DB,
   alertId: string,
   userId: string,
   accepted: boolean,
   respondedAt?: string | null,
-): void {
-  if (!alertId || !userId) return;
+): boolean {
+  if (!alertId || !userId) return false;
   try {
-    db.transaction((tx) => {
-      const alertRow = tx
-        .select()
-        .from(alerts)
-        .where(and(eq(alerts.alertId, alertId), isNotNull(alerts.deliveredAt)))
-        .orderBy(desc(alerts.deliveredAt))
-        .limit(1)
-        .get();
+    return db.transaction((tx) => {
+      const alertRow = deliveredAlert(tx, alertId);
       if (!alertRow) {
         console.log(`[DB] recordResponse: no delivered alert ${alertId}`);
-        return;
+        return false;
       }
       const when = parseIso(respondedAt);
       // A decline breaks the run (0); an accept counts itself (first accept = 1).
@@ -176,9 +228,11 @@ export function recordResponse(
           set: { accepted, respondedAt: when, streakAtResponse: streak },
         })
         .run();
+      return true;
     });
   } catch (err) {
     console.error("[DB] recordResponse failed:", err);
+    return false;
   }
 }
 

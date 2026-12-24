@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Parameter, Severity } from "@/lib/types";
 import { markPushed, recordTrigger } from "@/server/alerts/store";
-import { recordAudit } from "@/server/audit";
+import { gatewayDetail, recordAudit } from "@/server/audit";
 import { AUDIT } from "@/server/db/schema";
 import { PARAMETERS, SEVERITIES } from "@/server/grid/constants";
 import { shedFromSetpoint, throttleWindowMinutes } from "@/server/grid/incentives";
@@ -54,7 +54,7 @@ export const POST = route(async (req, { rt }) => {
     detail: {
       severity: alert.severity,
       tick: alert.tick,
-      esp32_connected: connected,
+      ...gatewayDetail(rt),
       composed: true,
       duration_minutes: alert.duration_minutes,
       target_reduction_w: alert.target_reduction_w,

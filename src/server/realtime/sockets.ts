@@ -8,7 +8,7 @@ import { markDelivered, recordResponse } from "../alerts/store";
 import { decodeAccessToken, verifyGatewayToken } from "../auth/tokens";
 import { STATUS_ACTIVE, users } from "../db/schema";
 import type { Runtime } from "../runtime";
-import { WS_UNAUTHORIZED, type Identity, type ResponsePayload } from "./hub";
+import { WS_UNAUTHORIZED, type Identity } from "./hub";
 
 const PATHS = new Set(["/ws/admin", "/ws/consumer", "/ws/gateway"]);
 
@@ -83,7 +83,7 @@ export function createSocketServer(rt: Runtime) {
         );
         return;
       }
-      attachGateway(ws);
+      attachGateway(ws, url.searchParams.get("simulated") === "1");
       return;
     }
 
@@ -118,8 +118,8 @@ export function createSocketServer(rt: Runtime) {
   }
 
   /** The gateway's socket. */
-  function attachGateway(ws: WebSocket): void {
-    rt.hub.connect(ws, "gateway");
+  function attachGateway(ws: WebSocket, simulated: boolean): void {
+    rt.hub.connectGateway(ws, simulated);
     ws.on("message", (data) => {
       let msg: Record<string, unknown> | null;
       try {
@@ -129,24 +129,22 @@ export function createSocketServer(rt: Runtime) {
       }
       if (!msg) return;
       if (msg.type === "forward_alert" && msg.alert && typeof msg.alert === "object") {
+        const alert = rt.hub.takeEchoedAlert(ws, msg.alert);
         // Stamp delivery first, so history and the live fan-out agree.
-        const alert = msg.alert as { id?: unknown; tick?: unknown };
-        markDelivered(rt.db, msg.alert as Record<string, never>);
-        rt.hub.broadcastPushedAlert(msg.alert);
-        if (alert.id) rt.hub.notifyAdminDelivered(String(alert.id), typeof alert.tick === "number" ? alert.tick : null);
+        if (!alert || !markDelivered(rt.db, alert)) {
+          console.log("[WS] ignored a forward_alert that matches no alert awaiting delivery");
+          return;
+        }
+        rt.hub.broadcastPushedAlert(alert);
+        rt.hub.notifyAdminDelivered(alert.id, alert.tick);
       } else if (msg.type === "forward_response") {
-        const payload: ResponsePayload = {
-          alert_id: String(msg.alert_id ?? ""),
-          accepted: Boolean(msg.accepted),
-          responded_at: String(msg.responded_at ?? new Date().toISOString()),
-          // Identity makes the round trip through the gateway: the admin sees what the broker
-          // actually forwarded.
-          user_id: String(msg.user_id ?? ""),
-          username: String(msg.username ?? ""),
-        };
-        recordResponse(rt.db, payload.alert_id, payload.user_id, payload.accepted, payload.responded_at);
-        rt.hub.notifyAdminResponse(payload);
-        rt.hub.echoResponseToHousehold(payload);
+        const answer = rt.hub.takeEchoedResponse(ws, msg);
+        if (!answer || !recordResponse(rt.db, answer.alert_id, answer.user_id, answer.accepted, answer.responded_at)) {
+          console.log("[WS] ignored a forward_response that matches no answer awaiting delivery");
+          return;
+        }
+        rt.hub.notifyAdminResponse(answer);
+        rt.hub.echoResponseToHousehold(answer);
       }
     });
     // However the socket ends, it leaves the pool.

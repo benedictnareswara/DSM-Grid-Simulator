@@ -14,8 +14,10 @@ export const POST = route<{ params: Promise<{ id: string }> }>(async (req, { rt,
   const admin = await requireAdmin(req, rt);
   const { id } = await params;
   const { tick, ignored } = readQuery(req, Query);
-  if (!markIgnored(rt.db, id, tick ?? null, admin.id, ignored)) {
-    throw new ApiError(404, "no_such_alert", "That alert is not in the history.");
+  const result = markIgnored(rt.db, id, tick ?? null, admin.id, ignored);
+  if (result === "unknown") throw new ApiError(404, "no_such_alert", "That alert is not in the history.");
+  if (result === "delivered") {
+    throw new ApiError(409, "already_delivered", "Households already have this alert, so it can't be ignored.");
   }
   recordAudit(rt.db, ignored ? AUDIT.ALERT_IGNORE : AUDIT.ALERT_UNIGNORE, {
     actor: admin,

@@ -2,6 +2,7 @@
 
 import type { Conn } from "./db/client";
 import { auditLog, type UserRow } from "./db/schema";
+import type { Runtime } from "./runtime";
 
 export interface AuditInput {
   actor?: Pick<UserRow, "id" | "username"> | null;
@@ -10,6 +11,14 @@ export interface AuditInput {
   targetLabel?: string | null;
   detail?: Record<string, unknown> | null;
   ip?: string | null;
+}
+
+/** Which gateway carried an alert or answer. A simulated one is named, so the record can't pass for hardware. */
+export function gatewayDetail(rt: Runtime): Record<string, unknown> {
+  return {
+    esp32_connected: rt.hub.gatewayConnected,
+    ...(rt.hub.gatewaySimulated ? { simulated_gateway: true } : {}),
+  };
 }
 
 /** `actor` null means the system acted on its own (autopush, first-boot seed). */

@@ -377,6 +377,8 @@ export interface TickMessage {
   user_id?: string;
   username?: string;
   connected?: boolean;
+  /** esp32_status: the gateway is `npm run gateway:sim`, not a board. */
+  simulated?: boolean;
   enabled?: boolean;
   /** client_count: number of consumer sockets currently attached. */
   consumers?: number;

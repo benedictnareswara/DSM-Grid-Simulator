@@ -13,6 +13,7 @@
     "dev": "tsx server.ts",
     "build": "next build",
     "start": "tsx server.ts --production",
+    "gateway:sim": "tsx scripts/gateway-sim.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

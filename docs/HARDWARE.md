@@ -65,6 +65,45 @@ In the **gateway's** serial monitor, type:
 
 The LCU's monitor prints `NEW COMMAND RECEIVED` and the firing angle it chose.
 
+`scan` and `bcast` are not read-only. Their probe is an ordinary command (100% for 1 ms), so use
+them only when it is safe for the load to switch. See the table below.
+
+## What the load does
+
+This is what the code does; it has not been measured on the wire here.
+
+The LCU has two states: running a command, or off. Its idle level is **0%**, not full power, so
+an accepted "shed" switches the load *on* at the reduced level and off again afterwards.
+
+| Moment | Load |
+|---|---|
+| Power-up, before any command | 0% (off) |
+| Alert pushed, or a household declines | no change |
+| First accept of an alert | runs at `100 − shed / LCU_CAPACITY_W × 100` percent. Shedding 1000 W of 3000 W gives 66.7%, a 2000 W target. |
+| More accepts of the same alert | no change, the window is not extended |
+| Accept of a different alert while one is running | switches to the new level and starts the new window |
+| Window over | 0% (off). It does not go back to an earlier level. |
+| A household declines after accepting, or the server or gateway goes down | no change, the LCU times the window itself |
+| LCU restarts mid-window | 0%, and the command is not resumed |
+| `scan` or `bcast` probe that reaches the LCU | full power, then 0% at the LCU's next check after 1 ms (its loop runs about every 10 ms). A running event ends there. |
+
+Two consequences of the calibration below: any level whose target is at or above
+`MEASURED_FULL_POWER_W` (93.7% and up with the defaults) is full conduction, and a level is a share
+of `LCU_CAPACITY_W`, so change both values together when you change the load.
+
+The gateway keeps the last 8 setpoints in memory. If it restarts between an alert and the answer,
+or 8 newer alerts arrive first, accepting that alert commands nothing.
+
+## Testing the logic without a board
+
+```bash
+firmware/test/run.sh
+```
+
+This compiles the arithmetic both boards share (run level, firing angle, event window, setpoint
+cache) with g++ and checks it on your computer. The firing angle is checked against a direct
+integration of the sine wave. It does not cover the radio, the dimmer or the mains side.
+
 ## Calibrating the LCU
 
 These constants in `firmware/lcu/main.cpp` describe *your* hardware:
@@ -72,7 +111,7 @@ These constants in `firmware/lcu/main.cpp` describe *your* hardware:
 | Constant | Default | Meaning |
 |---|---|---|
 | `SYNC_PIN` / `THYRISTOR_PIN` | 34 / 14 | zero-cross input and TRIAC gate pins |
-| `MEASURED_FULL_POWER_W` | 2810 | what the load actually draws at full conduction. The phase-angle curve is calibrated against this, not the nameplate. |
+| `MEASURED_FULL_POWER_W` | 2810 | what the load actually draws at full conduction. The phase-angle curve is calibrated against this, not the nameplate, so re-measure it for a different load. |
 | `AC_FREQUENCY_HZ` | 50 | mains frequency (Indonesia: 50 Hz) |
 | `HARDWARE_DELAY_OFFSET_US` | 1140 | the zero-cross detector's own delay. Re-measure it if you change the module. |
 

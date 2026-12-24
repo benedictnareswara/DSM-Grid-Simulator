@@ -1,22 +1,26 @@
 import type { Metadata, Viewport } from "next";
-import { Barlow_Semi_Condensed, Plus_Jakarta_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
 /*
- * Self-hosted by next/font; they set the CSS variables src/styles/tokens.css reads.
+ * The font files live in ./fonts (SIL OFL, latin subset) rather than coming from next/font/google,
+ * which downloads them at build time: without internet the app would not start at all.
  * Plus Jakarta Sans carries the interface; Barlow Semi Condensed, drawn from road and
  * infrastructure signage, carries readings and headings like an instrument face.
  */
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+const jakarta = localFont({
+  src: "./fonts/plus-jakarta-sans-latin-wght-normal.woff2",
+  weight: "400 700",
   variable: "--font-jakarta",
   display: "swap",
 });
 
-const barlow = Barlow_Semi_Condensed({
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
+const barlow = localFont({
+  src: [
+    { path: "./fonts/barlow-semi-condensed-latin-500-normal.woff2", weight: "500" },
+    { path: "./fonts/barlow-semi-condensed-latin-600-normal.woff2", weight: "600" },
+    { path: "./fonts/barlow-semi-condensed-latin-700-normal.woff2", weight: "700" },
+  ],
   variable: "--font-barlow",
   display: "swap",
 });

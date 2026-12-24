@@ -12,9 +12,11 @@ import * as alertTest from "@/app/api/alert/test/route";
 import * as alertsList from "@/app/api/alerts/route";
 import * as mine from "@/app/api/alerts/mine/route";
 import * as audit from "@/app/api/audit/route";
+import * as profile from "@/app/api/audit/user/[id]/route";
 import * as gatewayStatus from "@/app/api/esp32/status/route";
 import * as participation from "@/app/api/participation/route";
 import * as reset from "@/app/api/reset/route";
+import * as savingsMine from "@/app/api/savings/mine/route";
 import { DELIVERY_GRACE_MS } from "@/lib/constants";
 import type { DSMAlert } from "@/lib/types";
 import { alerts } from "@/server/db/schema";
@@ -239,6 +241,60 @@ describe("a household's answer", () => {
     expect(late.status).toBe(410);
     expect(late.body.detail.code).toBe("alert_closed");
     expect(await answers()).toMatchObject([{ accepted: false }]);
+  });
+
+  it("keeps its time and bonus when the same answer is sent again", async () => {
+    await gateway();
+    const alert = await deliver();
+    await answered(alert.id, true);
+    const [first] = await answers();
+    await new Promise((r) => setTimeout(r, 20));
+    const seen = admin.messages.filter((m) => m.type === "dsm_response").length;
+    await answer(alert.id, true);
+    await until(() => admin.messages.filter((m) => m.type === "dsm_response").length > seen);
+    expect((await answers())[0].responded_at).toBe(first.responded_at);
+  });
+});
+
+describe("the streak", () => {
+  const streaks = async () => {
+    const saved = (await call(savingsMine.GET, { token: household.token })).body.current_streak;
+    const seen = (await call(profile.GET, { token: adminToken, params: { id: household.id } })).body.current_streak;
+    expect(seen).toBe(saved);
+    return saved;
+  };
+  /** Deliver n alerts, a minute apart so their order is not down to the clock's resolution. */
+  async function feed(n: number): Promise<DSMAlert[]> {
+    const sent: DSMAlert[] = [];
+    for (let i = 0; i < n; i++) {
+      sent.push(await deliver());
+      setAlert(sent[i].id, { deliveredAt: new Date(Date.now() - (n - i) * 60_000) });
+    }
+    return sent;
+  }
+
+  it("can't be collected by flipping an old answer", async () => {
+    await gateway();
+    const [first, ...rest] = await feed(4);
+    await answered(first.id, false);
+    for (const a of rest) await answered(a.id, true);
+    expect(await streaks()).toBe(3);
+    await answered(first.id, true);
+    const flipped = (await answers()).find((r) => r.alert_id === first.id)!;
+    // The first alert had no accepts before it, so it earns none of the later run.
+    expect(flipped.streak_at_response).toBe(1);
+    expect(await streaks()).toBe(4);
+  });
+
+  it("starts again after a reset, for the bonus as well as the figure shown", async () => {
+    await gateway();
+    for (const a of await feed(2)) await answered(a.id, true);
+    expect(await streaks()).toBe(2);
+    await call(reset.POST, { method: "POST", token: adminToken });
+    expect(await streaks()).toBe(0);
+    await answered((await deliver()).id, true);
+    expect((await answers())[0].streak_at_response).toBe(1);
+    expect(await streaks()).toBe(1);
   });
 });
 

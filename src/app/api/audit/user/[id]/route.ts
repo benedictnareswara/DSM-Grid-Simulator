@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull, or } from "drizzle-orm";
 import type { UserProfile } from "@/lib/types";
+import { acceptStreak } from "@/server/alerts/store";
 import { approverName, loadTarget, type IdParams } from "@/server/admin";
 import { alertResponses, auditLog } from "@/server/db/schema";
 import { reliability } from "@/server/grid/incentives";
@@ -25,8 +26,6 @@ export const GET = route<IdParams>(async (req, { rt, params }) => {
     .sort((a, b) => a - b);
   const medianLatency = latencies.length ? latencies[Math.floor(latencies.length / 2)] : null;
   const acceptRate = entries.length ? accepted.length / entries.length : 0.0;
-  // Newest first, so the current run is the newest answer's stored streak.
-  const currentStreak = entries.length && entries[0].accepted ? (entries[0].streak_at_response ?? 0) : 0;
 
   const audit = rt.db
     .select()
@@ -45,7 +44,7 @@ export const GET = route<IdParams>(async (req, { rt, params }) => {
     reliability_score: reliability(acceptRate, medianLatency),
     accept_rate: pyRound(acceptRate, 4),
     median_latency_seconds: medianLatency,
-    current_streak: currentStreak,
+    current_streak: acceptStreak(rt.db, user.id),
     recent_responses: entries,
     recent_audit: audit.map(auditEntry),
   };

@@ -2,6 +2,7 @@
 
 import { and, count, eq, isNotNull, isNull, sum } from "drizzle-orm";
 import type { SavingsBucket, SavingsPoint, SavingsSummary } from "@/lib/types";
+import { acceptStreak } from "./alerts/store";
 import type { Conn } from "./db/client";
 import { alertResponses, alerts, type AlertResponseRow, type AlertRow } from "./db/schema";
 import * as incentives from "./grid/incentives";
@@ -68,12 +69,8 @@ export function summarise(db: Conn, userId: string | null): SavingsSummary {
     offeredAlerts = o.n;
   }
 
-  // The current run, read from the stored snapshot the credit was paid on.
-  let currentStreak = 0;
-  if (householdView && rows.length) {
-    const newest = rows.reduce((m, x) => (x.r.respondedAt > m.r.respondedAt ? x : m));
-    currentStreak = newest.r.accepted ? (newest.r.streakAtResponse ?? 0) : 0;
-  }
+  // The run the next accept will build on.
+  const currentStreak = householdView ? acceptStreak(db, userId) : 0;
 
   const accepted: Accepted[] = [];
   let declined = 0;

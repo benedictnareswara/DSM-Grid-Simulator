@@ -1,6 +1,6 @@
 /** Writing alerts and responses. */
 
-import { and, desc, eq, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, lte, ne, type SQL } from "drizzle-orm";
 import type { DSMAlert } from "@/lib/types";
 import type { Conn, DB } from "../db/client";
 import { alertResponses, alerts, type AlertRow } from "../db/schema";
@@ -182,21 +182,22 @@ export function markIgnored(
   }
 }
 
-/** Consecutive accepts this household had going into `when`, stopping at the first decline. */
-function streakBefore(db: Conn, userId: string, when: Date): number {
+/**
+ * This household's run of accepts, newest answer first, stopping at the first decline. `before`
+ * narrows it to the answers that count towards one alert's bonus.
+ */
+export function acceptStreak(db: Conn, userId: string, before?: SQL): number {
   const rows = db
     .select({ accepted: alertResponses.accepted })
     .from(alertResponses)
-    .where(and(eq(alertResponses.userId, userId), lt(alertResponses.respondedAt, when)))
+    .innerJoin(alerts, eq(alerts.id, alertResponses.alertId))
+    // Cleared alerts are gone from the household's view, so they can't prop up a run it can't see.
+    .where(and(eq(alertResponses.userId, userId), isNull(alerts.clearedAt), before))
     .orderBy(desc(alertResponses.respondedAt))
     .limit(STREAK_LOOKBACK)
     .all();
-  let streak = 0;
-  for (const r of rows) {
-    if (!r.accepted) break;
-    streak++;
-  }
-  return streak;
+  const firstDecline = rows.findIndex((r) => !r.accepted);
+  return firstDecline === -1 ? rows.length : firstDecline;
 }
 
 /**
@@ -218,9 +219,22 @@ export function recordResponse(
         console.log(`[DB] recordResponse: no delivered alert ${alertId}`);
         return false;
       }
+      const previous = tx
+        .select()
+        .from(alertResponses)
+        .where(and(eq(alertResponses.alertId, alertRow.id), eq(alertResponses.userId, userId)))
+        .get();
+      // Repeating the same answer changes nothing, so the first tap keeps its time and its bonus.
+      if (previous?.accepted === accepted) return true;
+
       const when = parseIso(respondedAt);
+      // A changed answer counts only accepts of alerts that came before this one: otherwise going
+      // back to flip an old alert would earn it the streak built up since.
+      const earlier = previous
+        ? lt(alerts.deliveredAt, alertRow.deliveredAt!)
+        : lte(alertResponses.respondedAt, when);
       // A decline breaks the run (0); an accept counts itself (first accept = 1).
-      const streak = accepted ? streakBefore(tx, userId, when) + 1 : 0;
+      const streak = accepted ? acceptStreak(tx, userId, and(ne(alerts.id, alertRow.id), earlier)) + 1 : 0;
       tx.insert(alertResponses)
         .values({ alertId: alertRow.id, userId, accepted, respondedAt: when, streakAtResponse: streak })
         .onConflictDoUpdate({

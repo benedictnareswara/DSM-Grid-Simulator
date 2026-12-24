@@ -35,6 +35,7 @@ export function GridScope({
   tripped,
   phase,
   status,
+  connected,
 }: {
   history: GridState[];
   gridState: GridState | null;
@@ -43,6 +44,7 @@ export function GridScope({
   tripped: number;
   phase: SimulationPhase;
   status: SimulationStatus | null;
+  connected: boolean;
 }) {
   const band = (thresholds ?? DEFAULT_THRESHOLDS).freq_deviation_hz;
   const freqs = history.map((s) => s.parameters.frequency_hz);
@@ -68,8 +70,8 @@ export function GridScope({
           </p>
         </div>
         <div className="ds-scope__run">
-          <span className={`ds-statusline__state ds-statusline__state--${phase}`}>
-            {PHASE_LABEL[phase]}
+          <span className={`ds-statusline__state ds-statusline__state--${connected ? phase : "lost"}`}>
+            {connected ? PHASE_LABEL[phase] : "No connection"}
           </span>
           {status ? (
             <>
@@ -170,13 +172,16 @@ const BAR_MAX = 1.25;
 export function GaugeRail({
   gridState,
   thresholds,
+  stale,
 }: {
   gridState: GridState | null;
   thresholds: Thresholds | null;
+  /** The readings are from before the connection dropped. */
+  stale: boolean;
 }) {
   const t = thresholds ?? DEFAULT_THRESHOLDS;
   return (
-    <div className="ds-gauges">
+    <div className={`ds-gauges ${stale && gridState ? "ds-gauges--stale" : ""}`}>
       {PARAMETER_CONFIGS.map((config) => {
         const value = gridState ? (gridState.parameters[config.valueKey] as number) : null;
         const over = gridState ? Boolean(gridState.parameters[config.triggeredKey]) : false;

@@ -1,15 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { apiClearAudit, apiGetAudit } from "@/hooks/useGridWebSocket";
-import type { AuditEntry } from "@/lib/types";
+import { useFetched } from "@/hooks/useFetched";
+import { Dialog } from "@/components/Dialog";
+import { LoadError } from "@/components/LoadError";
 import { PageHeader } from "@/components/PageHeader";
 import { Pager } from "@/components/Pager";
+import { plainTitle } from "@/lib/domain";
 import { fmt } from "@/lib/format";
 import { FilterBar, FilterSelect } from "@/components/FilterBar";
 import { Icon } from "@/components/Icon";
 import { Notice } from "@/components/Notice";
+import { useAdminSocket } from "../GridSocketProvider";
 
 const LIMIT = 50;
 
@@ -60,36 +64,20 @@ const fmtValue = (v: unknown): string =>
       : String(v);
 
 export default function AuditPage() {
-  const [rows, setRows] = useState<AuditEntry[]>([]);
   const [offset, setOffset] = useState(0);
   const [action, setAction] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { historyNonce, accountsNonce } = useAdminSocket();
   // Bumped after a clear so the list refetches without a reload.
   const [clearNonce, setClearNonce] = useState(0);
 
-  // Derived rather than set inside the effect — see the note on the alerts page.
-  const query = `${offset}|${action}|${clearNonce}`;
-  const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
-  const loading = loadedQuery !== query;
-
-  useEffect(() => {
-    let cancelled = false;
+  const load = useFetched(`${offset}|${action}`, `${clearNonce}|${historyNonce}|${accountsNonce}`, () =>
     apiGetAudit({ limit: LIMIT, offset, action })
-      .then((r) => {
-        if (cancelled) return;
-        setRows(r);
-        setLoadedQuery(query);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadedQuery(query);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [query, offset, action]);
+  );
+  const rows = load.data ?? [];
 
   async function clearLog() {
     setConfirmClear(false);
@@ -154,9 +142,11 @@ export default function AuditPage() {
       {error && <Notice tone="error" title={error} />}
       {notice && !error && <Notice>{notice}</Notice>}
 
-      {loading ? (
-        <div className="ds-skeleton ds-skeleton--table" />
-      ) : rows.length === 0 ? (
+      <LoadError what="the audit log" from={load} />
+
+      {load.loading ? (
+        <div className="ds-skeleton ds-skeleton--table" role="status" aria-label="Loading the audit log" />
+      ) : load.data === null ? null : rows.length === 0 ? (
         <div className="ds-card">
           <div className="ds-empty">
             <strong>Nothing recorded</strong>
@@ -194,15 +184,15 @@ export default function AuditPage() {
                   <td className="ds-table__mono">{a.action}</td>
                   <td>
                     {a.target_type === "user" && a.target_id ? (
-                      <Link href={`/admin/accounts/${a.target_id}`}>{a.target_label}</Link>
+                      <Link href={`/admin/accounts/${a.target_id}`} className="ds-link-strong">{a.target_label}</Link>
                     ) : (
-                      a.target_label ?? "—"
+                      (a.target_label ? plainTitle(a.target_label) : "—")
                     )}
                     {a.target_type && (
                       <div className="ds-muted">{a.target_type}</div>
                     )}
                   </td>
-                  <td className="ds-table__mono">{describeDetail(a.detail)}</td>
+                  <td className="ds-table__detail-text">{describeDetail(a.detail)}</td>
                   <td className="ds-table__mono">{a.ip ?? "—"}</td>
                 </tr>
               ))}
@@ -211,32 +201,29 @@ export default function AuditPage() {
         </div>
       )}
 
-      <Pager offset={offset} limit={LIMIT} count={rows.length} onChange={setOffset} />
+      {load.data && <Pager offset={offset} limit={LIMIT} count={rows.length} onChange={setOffset} />}
 
       {confirmClear && (
-        <div className="ds-modal" role="dialog" aria-modal="true">
-          <div className="ds-modal__panel">
-            <p className="ds-eyebrow">Clear audit log</p>
-            <h2 className="ds-modal__title">Hide every entry</h2>
-            <p className="ds-modal__body">
-              This empties the log you are looking at. It does <strong>not</strong> delete
-              anything — every row stays in the database, marked as cleared, and can still
-              be read directly. Account pages will stop showing their history too.
-            </p>
-            <p className="ds-muted">
-              The clear is itself recorded, so this page will not be empty: it will show
-              one entry saying you cleared it, and how many entries were hidden.
-            </p>
-            <div className="ds-modal__actions">
-              <button className="ds-btn" onClick={() => setConfirmClear(false)}>
-                Cancel
-              </button>
-              <button className="ds-btn ds-btn--primary" onClick={clearLog}>
-                Clear the log
-              </button>
-            </div>
+        <Dialog label="Clear the audit log" onClose={() => setConfirmClear(false)}>
+          <h2 className="ds-modal__title">Clear the audit log?</h2>
+          <p className="ds-modal__body">
+            This empties the log you are looking at. It does <strong>not</strong> delete
+            anything — every row stays in the database, marked as cleared, and can still
+            be read directly. Account pages will stop showing their history too.
+          </p>
+          <p className="ds-muted">
+            The clear is itself recorded, so this page will not be empty: it will show
+            one entry saying you cleared it, and how many entries were hidden.
+          </p>
+          <div className="ds-modal__actions">
+            <button className="ds-btn" onClick={() => setConfirmClear(false)}>
+              Cancel
+            </button>
+            <button className="ds-btn ds-btn--primary" onClick={clearLog}>
+              Clear the log
+            </button>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

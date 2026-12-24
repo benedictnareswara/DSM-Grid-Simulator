@@ -1,20 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   apiGetParticipation,
   apiGetParticipationCount,
   apiGetSavings,
 } from "@/hooks/useGridWebSocket";
-import type { ParticipationEntry, SavingsSummary } from "@/lib/types";
-import { duration, idr, kwh, multiplier } from "@/lib/domain";
+import type { ParticipationEntry } from "@/lib/types";
+import { duration, idr, kwh, multiplier, plainTitle } from "@/lib/domain";
+import { useFetched } from "@/hooks/useFetched";
+import { LoadError } from "@/components/LoadError";
 import { PageHeader } from "@/components/PageHeader";
 import { Pager } from "@/components/Pager";
 import { fmt } from "@/lib/format";
 import { FilterBar, FilterSelect, options } from "@/components/FilterBar";
 import { Metric } from "@/components/Metric";
 import { SEVERITIES, PARAMETERS, PARAMETER_LABELS } from "@/lib/constants";
+import { useAdminSocket } from "../GridSocketProvider";
 
 const LIMIT = 50;
 
@@ -31,61 +34,40 @@ const ANSWERS = [
 const creditOf = (r: ParticipationEntry) => r.credit_idr ?? 0;
 
 export default function ParticipationPage() {
-  const [rows, setRows] = useState<ParticipationEntry[]>([]);
-  const [total, setTotal] = useState<number | null>(null);
   const [offset, setOffset] = useState(0);
   const [household, setHousehold] = useState("");
   const [answer, setAnswer] = useState("");
   const [severity, setSeverity] = useState("");
   const [parameter, setParameter] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [savings, setSavings] = useState<SavingsSummary | null>(null);
+  const { historyNonce } = useAdminSocket();
 
-  // Programme-wide and unfiltered — /api/savings takes no filter parameters, so it is fetched once
-  // rather than with the query below.
-  useEffect(() => {
-    let cancelled = false;
-    apiGetSavings()
-      .then((s) => {
-        if (!cancelled) setSavings(s);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Programme-wide and unfiltered: /api/savings takes no filter parameters.
+  const savingsLoad = useFetched("savings", historyNonce, apiGetSavings);
+  const savings = savingsLoad.data;
 
-  // Derived rather than set inside the effect — see the note on the alerts page.
-  const query = JSON.stringify({ offset, answer, severity, parameter });
-  const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
-  const loading = loadedQuery !== query;
-
-  useEffect(() => {
-    let cancelled = false;
-    // `accepted` has to be undefined rather than "" for "either", because `false` is a meaningful
-    // value the query serialiser must not drop.
-    const filters = {
-      accepted: answer === "" ? undefined : answer === "true",
-      severity,
-      parameter,
-    };
-    Promise.all([
-      apiGetParticipation({ limit: LIMIT, offset, ...filters }),
-      apiGetParticipationCount(filters),
-    ])
-      .then(([r, count]) => {
-        if (cancelled) return;
-        setRows(r);
-        setTotal(count);
-        setLoadedQuery(query);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadedQuery(query);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [query, offset, answer, severity, parameter]);
+  const load = useFetched(
+    JSON.stringify({ offset, answer, severity, parameter }),
+    historyNonce,
+    async () => {
+      const filters = {
+        // `accepted` has to be undefined rather than "" for "either", because `false` is a
+        // meaningful value the query serialiser must not drop.
+        accepted: answer === "" ? undefined : answer === "true",
+        severity,
+        parameter,
+      };
+      const [rows, total] = await Promise.all([
+        apiGetParticipation({ limit: LIMIT, offset, ...filters }),
+        apiGetParticipationCount(filters),
+      ]);
+      return { rows, total };
+    }
+  );
+  const rows = load.data?.rows ?? [];
+  const total = load.data?.total;
+  // "—" until there is something to count: a zero would be a claim.
+  const figure = (value: string) => (load.data ? value : "—");
 
   // Household stays a client-side filter: the page is already bounded to LIMIT rows and a round
   // trip per keystroke would be slower than filtering what is on screen.
@@ -165,22 +147,24 @@ export default function ParticipationPage() {
       <div className="ds-metrics">
         <Metric
           label="Matching"
-          value={total === null ? "—" : total.toLocaleString()}
-          sub={`${shown.length} on this page`}
+          value={total === undefined ? "—" : total.toLocaleString()}
+          sub={load.data ? `${shown.length} on this page` : undefined}
         />
         <Metric
           label="Accepted"
-          value={accepted.toLocaleString()}
-          sub={`${shown.length - accepted} declined`}
+          value={figure(accepted.toLocaleString())}
+          sub={load.data ? `${shown.length - accepted} declined` : undefined}
         />
         <Metric
           label="Households"
-          value={households.toLocaleString()}
-          sub={median !== null ? `${duration(median)} median reply` : "no reply times"}
+          value={figure(households.toLocaleString())}
+          sub={load.data ? (median !== null ? `${duration(median)} median reply` : "no reply times") : undefined}
         />
-        <Metric label="Energy shifted" value={`${kwh(savedKwh)} kWh`} sub="on this page" />
-        <Metric label="Credit" value={`Rp ${idr(credit)}`} sub="on this page" />
+        <Metric label="Energy shifted" value={figure(`${kwh(savedKwh)} kWh`)} sub="on this page" />
+        <Metric label="Credit" value={figure(`Rp ${idr(credit)}`)} sub="on this page" />
       </div>
+
+      <LoadError what="the programme totals" from={savingsLoad} />
 
       {/* Where the programme's load is actually coming from. */}
       {savings && savings.accepted_count > 0 && (
@@ -205,7 +189,7 @@ export default function ParticipationPage() {
               </div>
             ))}
             {/* Modelled, not metered. */}
-            <p className="ds-muted ds-muted--xs ds-eyebrow--spaced">
+            <p className="ds-muted ds-muted--xs ds-subhead--spaced">
               Modelled from what each alert asked for, not metered. See
               docs/ARCHITECTURE.md.
             </p>
@@ -213,9 +197,11 @@ export default function ParticipationPage() {
         </div>
       )}
 
-      {loading ? (
-        <div className="ds-skeleton ds-skeleton--table" />
-      ) : shown.length === 0 ? (
+      <LoadError what="the participation log" from={load} />
+
+      {load.loading ? (
+        <div className="ds-skeleton ds-skeleton--table" role="status" aria-label="Loading answers" />
+      ) : load.data === null ? null : shown.length === 0 ? (
         <div className="ds-card">
           <div className="ds-empty">
             <strong>No responses</strong>
@@ -261,7 +247,7 @@ export default function ParticipationPage() {
         </div>
       )}
 
-      <Pager offset={offset} limit={LIMIT} count={rows.length} onChange={setOffset} />
+      {load.data && <Pager offset={offset} limit={LIMIT} count={rows.length} onChange={setOffset} />}
     </div>
   );
 }
@@ -308,7 +294,7 @@ function Row({
             <span className={`ds-sev ds-sev--${entry.alert_severity}`}>
               {entry.alert_severity}
             </span>
-            {entry.alert_title}
+            {plainTitle(entry.alert_title)}
           </span>
         </td>
         <td className="ds-table__num">
@@ -340,7 +326,7 @@ function Row({
       {open && (
         <tr className="ds-table__detail">
           <td colSpan={8}>
-            <p className="ds-eyebrow">What the household was asked</p>
+            <h3 className="ds-subhead">What the household was asked</h3>
             <p className="ds-muted">{entry.alert_message || "—"}</p>
             {entry.alert_incentive && (
               <p className="ds-muted">Incentive: {entry.alert_incentive}</p>
@@ -356,9 +342,9 @@ function Row({
             {/* The credit, factor by factor. */}
             {entry.accepted && (
               <>
-                <p className="ds-eyebrow ds-eyebrow--spaced">
+                <h3 className="ds-subhead ds-subhead--spaced">
                   How the credit was worked out
-                </p>
+                </h3>
                 <div className="ds-steps">
                   <Step
                     label="Rate"
@@ -397,9 +383,9 @@ function Row({
               </>
             )}
 
-            <p className="ds-eyebrow ds-eyebrow--spaced">
+            <h3 className="ds-subhead ds-subhead--spaced">
               How it got there
-            </p>
+            </h3>
             <div className="ds-steps">
               <Step label="Triggered" value={fmt(entry.triggered_at)} />
               <Step

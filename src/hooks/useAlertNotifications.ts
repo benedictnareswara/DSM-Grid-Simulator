@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { plainTitle } from "@/lib/domain";
 import type { DSMAlert } from "@/lib/types";
 
 /** OS-level notifications for DSM alerts that have already arrived. */
@@ -94,7 +95,7 @@ export function useAlertNotifications(): UseAlertNotificationsReturn {
     (alert: DSMAlert) => {
       if (support !== "ready" || permission !== "granted") return;
 
-      const title = `${alert.severity.toUpperCase()} · ${alert.title}`;
+      const title = `${alert.severity.toUpperCase()} · ${plainTitle(alert.title)}`;
       const options: NotificationOptions = {
         body: alert.message,
         icon: "/icon-192.png",

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useState, useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
@@ -15,12 +14,19 @@ import {
   apiGetAlertHistory,
   apiGetSavings,
   apiGetIncentiveModel,
+  errorText,
 } from "@/hooks/useGridWebSocket";
 import { AccountsPanel } from "./AccountsPanel";
+import { useFetched } from "@/hooks/useFetched";
+import { canRelay, GATEWAY_HINT, type GatewayState } from "@/lib/gateway";
+import { alertKey } from "@/lib/live";
+import { isFailed } from "@/lib/outcome";
+import { LoadError } from "@/components/LoadError";
+import { Notice } from "@/components/Notice";
 import { PageHeader } from "@/components/PageHeader";
 import { getOperatorVerdict, trippedCount } from "./verdict";
 import { useAdminSocket } from "./GridSocketProvider";
-import { AlertRow, isFailed, keyOf } from "./AlertRow";
+import { AlertRow } from "./AlertRow";
 import { useAlertOutcomes } from "./useAlertOutcomes";
 import { GaugeRail, GridScope } from "./GridScope";
 import { Icon } from "@/components/Icon";
@@ -29,10 +35,7 @@ import {
   type DSMResponse,
   type SimulationPhase,
   type PersistedAlert,
-  type SavingsSummary,
-  type IncentiveModel,
 } from "@/lib/types";
-import { useAuth } from "@/hooks/useAuth";
 
 /* Deferred chunks. */
 const GridCharts = dynamic(() => import("./GridCharts").then((m) => m.GridCharts), {
@@ -54,24 +57,23 @@ const ResetConfirm = dynamic(() => import("./ResetConfirm").then((m) => m.ResetC
   ssr: false,
 });
 
-export default function AdminDashboard() {
-  const { isAuthenticated, role, isLoading } = useAuth();
-  const router = useRouter();
+// Stable, so the merge below is not redone every render while the history loads.
+const NO_ROWS: PersistedAlert[] = [];
 
-  // ALL hooks called unconditionally
+export default function AdminDashboard() {
   const {
+    connected,
+    connectionNonce,
+    snapshotLive,
     gridState,
     alerts,
     history,
     responses,
-    esp32Connected,
+    gateway,
     status,
     autopushEnabled,
     consumerCount,
-    authFailed,
     resetNonce,
-    accountsNonce,
-    responsesNonce,
     // The live trip points, over the socket rather than a mount-only fetch — an operator retuning
     // in one tab now relabels the gauges in every other.
     thresholds,
@@ -80,15 +82,11 @@ export default function AdminDashboard() {
     bumpHistory,
   } = useAdminSocket();
 
-  // The socket was rejected and could not be refreshed — the account was suspended or deleted while
-  // this tab was open.
-  useEffect(() => {
-    if (authFailed) router.replace("/login");
-  }, [authFailed, router]);
-
   const [speed, setSpeed] = useState(1000);
   const [serverSpeed, setServerSpeed] = useState<number | null>(null);
-  const [togglingAutopush, setTogglingAutopush] = useState(false);
+  const speedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<{ what: string; why: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [tuning, setTuning] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -103,71 +101,29 @@ export default function AdminDashboard() {
     setSpeed(status.tick_interval_ms);
   }
 
-  // The feed and participation log, restored from the database.
-  const [stored, setStored] = useState<PersistedAlert[]>([]);
-  const [savings, setSavings] = useState<SavingsSummary | null>(null);
-  // The served shed and window tables.
-  const [incentives, setIncentives] = useState<IncentiveModel | null>(null);
-  const [hydrated, setHydrated] = useState(false);
+  // The feed and participation log, restored from the database. Each alert row carries its own
+  // answers, so there is no second participation list to disagree with it.
+  const load = useFetched(`history|${resetNonce}`, historyNonce, async (signal) => {
+    const settleLive = snapshotLive();
+    const rows = await apiGetAlertHistory({ limit: 200 });
+    if (!signal.aborted) settleLive();
+    return rows;
+  });
+  const stored = load.data ?? NO_ROWS;
+  const savingsLoad = useFetched(`savings|${resetNonce}`, historyNonce, apiGetSavings);
+  // Server configuration: nothing an operator or a household does moves it.
+  const incentivesLoad = useFetched("incentives", 0, apiGetIncentiveModel);
   // Which half of the feed is showing.
   const [feedView, setFeedView] = useState<"pending" | "all">("pending");
 
-  const { outcomeOf, pushAlert, ignoreAlert, undoIgnore, pushing, clear } =
+  const { outcomeOf, pushAlert, ignoreAlert, undoIgnore, pushing, problems, clear } =
     useAlertOutcomes({ stored, onMutated: bumpHistory });
 
   const [nonceSeen, setNonceSeen] = useState(resetNonce);
   if (resetNonce !== nonceSeen) {
     setNonceSeen(resetNonce);
     clear();
-    // The backend soft-clears the rows too, so a refetch would return nothing; dropping them here
-    // avoids showing a dead feed until the next load.
-    setStored([]);
-    setSavings(null);
   }
-
-  // Hydrate from the database.
-  useEffect(() => {
-    if (!isAuthenticated || role !== "admin") return;
-    let cancelled = false;
-
-    // No separate participation fetch: each alert row already carries its own `responses`, so
-    // asking for the 200 most recent answers as well was a second window onto the same rows that
-    // could disagree with the first.
-    Promise.all([apiGetAlertHistory({ limit: 200 }), apiGetSavings()])
-      .then(([alertRows, savingsSummary]) => {
-        if (cancelled) return;
-        setStored(alertRows);
-        setSavings(savingsSummary);
-        setHydrated(true);
-      })
-      .catch(() => {
-        // The live socket still works without history; don't block the feed.
-        if (!cancelled) setHydrated(true);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated, role, historyNonce, resetNonce, responsesNonce]);
-
-  // Fetched once, not on the nonces above: this is backend configuration, and nothing an operator
-  // or a household does moves it.
-  useEffect(() => {
-    if (!isAuthenticated || role !== "admin") return;
-    let cancelled = false;
-    apiGetIncentiveModel()
-      .then((model) => {
-        if (!cancelled) setIncentives(model);
-      })
-      .catch(() => {
-        // The panel degrades to "waiting for the incentive model…" and its Send button stays
-        // disabled, which is the correct failure: without the served tables there is no setpoint to
-        // preview.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated, role]);
 
   // Alert arrivals are prepended by the WebSocket hook.
   const latestAlertKeyRef = useRef<string | null>(null);
@@ -176,7 +132,7 @@ export default function AdminDashboard() {
     const latestAlert = alerts[0];
     if (!latestAlert) return;
 
-    const key = keyOf(latestAlert);
+    const key = alertKey(latestAlert);
     if (key !== latestAlertKeyRef.current) {
       latestAlertKeyRef.current = key;
       playAlertSound(880, 120);
@@ -185,7 +141,7 @@ export default function AdminDashboard() {
 
   // ── Merge stored and live ── Live arrivals first, then anything from the database not already
   // present, keyed on `id + tick`.
-  const liveKeys = new Set(alerts.map(keyOf));
+  const liveKeys = new Set(alerts.map(alertKey));
   const storedAsAlerts: DSMAlert[] = stored
     .filter((s) => !liveKeys.has(s.alert_id + s.tick))
     .map((s) => ({
@@ -237,56 +193,47 @@ export default function AdminDashboard() {
 
   const allResponses: DSMResponse[] = Array.from(responsesByAlertId.values()).flat();
 
-  // No local state to set — every control endpoint broadcasts the new status, which is what
-  // re-renders the buttons here and in any other open tab.
-  const handleStart = useCallback(async () => {
-    await apiStart();
-  }, []);
-
-  const handlePause = useCallback(async () => {
-    await apiPause();
-  }, []);
-
-  const handleResume = useCallback(async () => {
-    await apiResume();
-  }, []);
-
-  const handleReset = useCallback(async () => {
-    setConfirmReset(false);
-    // The backend broadcasts system_reset, which is what empties the feeds on this dashboard, every
-    // other admin tab, and every consumer phone.
-    await apiReset();
-  }, []);
-
-  /** Rewind, then run from the top. The only way out of `finished`. */
-  const handleRestart = useCallback(async () => {
-    await apiReset();
-    await apiStart();
-  }, []);
-
-  const handleSpeedChange = useCallback(async (value: number) => {
-    setSpeed(value);
-    await apiSetSpeed(value);
-  }, []);
-
-  const handleToggleAutopush = useCallback(async () => {
-    setTogglingAutopush(true);
+  /**
+   * Run one control action. There is no local state to set on success: every control endpoint
+   * broadcasts the new status, which re-renders the buttons here and in any other open tab.
+   */
+  const control = useCallback(async (what: string, action: () => Promise<unknown>) => {
+    setBusy(true);
+    setProblem(null);
     try {
-      // No local state to set — the backend broadcasts autopush_status to every admin client,
-      // including this one, which is what flips the switch.
-      await apiSetAutopush(!autopushEnabled);
+      await action();
     } catch (err) {
-      console.error("Toggle autopush failed:", err);
+      setProblem({ what, why: errorText(err) });
     }
-    setTogglingAutopush(false);
-  }, [autopushEnabled]);
+    setBusy(false);
+  }, []);
 
-  // Auth guard
-  useEffect(() => {
-    if (!isLoading && (!isAuthenticated || role !== "admin")) {
-      router.push("/login");
-    }
-  }, [isLoading, isAuthenticated, role, router]);
+  const start = useCallback(() => control("start the run", apiStart), [control]);
+  const pause = useCallback(() => control("pause the run", apiPause), [control]);
+  const resume = useCallback(() => control("resume the run", apiResume), [control]);
+  /** Rewind, then run from the top. The only way out of `finished`. */
+  const restart = () => control("restart the run", () => apiReset().then(apiStart));
+  // The server broadcasts system_reset, which is what empties the feeds on this dashboard, every
+  // other admin tab, and every household's phone.
+  const reset = () => {
+    setConfirmReset(false);
+    return control("reset the run", apiReset);
+  };
+
+  /** The slider moves freely and the server hears where it stopped. */
+  const changeSpeed = (value: number) => {
+    setSpeed(value);
+    if (speedTimer.current) clearTimeout(speedTimer.current);
+    speedTimer.current = setTimeout(async () => {
+      speedTimer.current = null;
+      await control("change the speed", () =>
+        apiSetSpeed(value).catch((err) => {
+          if (serverSpeed !== null) setSpeed(serverSpeed);
+          throw err;
+        })
+      );
+    }, 150);
+  };
 
   // Space toggles run/pause — the one action an operator repeats.
   useEffect(() => {
@@ -300,18 +247,17 @@ export default function AdminDashboard() {
       ) {
         return;
       }
+      // An open dialog owns the keyboard.
+      if (document.querySelector("dialog[open]")) return;
       e.preventDefault();
-      if (phase === "running") void apiPause();
-      else if (phase === "paused") void apiResume();
-      else if (phase === "idle") void apiStart();
+      if (busy) return;
+      if (phase === "running") void pause();
+      else if (phase === "paused") void resume();
+      else if (phase === "idle") void start();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [phase]);
-
-  if (isLoading || !isAuthenticated || role !== "admin") {
-    return null;
-  }
+  }, [phase, busy, start, pause, resume]);
 
   // Nobody-has-acted and the-gateway-dropped-it are different states but the same *work*, so the
   // feed's default view holds both.
@@ -327,12 +273,12 @@ export default function AdminDashboard() {
   const visibleAlerts = (feedView === "pending" ? pendingAlerts : feed).slice(0, 40);
 
   // The page's headline state, and how many parameters are behind it.
-  const verdict = getOperatorVerdict(gridState, phase);
+  const verdict = getOperatorVerdict(gridState, phase, connected);
   const tripped = trippedCount(gridState);
 
   // Only offer confirmation when there is something to lose.
   const hasDataToPurge =
-    (status?.current_tick ?? 0) > 0 || alerts.length > 0 || responses.length > 0;
+    (status?.current_tick ?? 0) > 0 || feed.length > 0 || responses.length > 0;
 
   return (
     <div className="ds-page">
@@ -347,14 +293,15 @@ export default function AdminDashboard() {
       */}
       <div className="ds-toolbar">
         {phase === "idle" && (
-          <button className="ds-btn ds-btn--primary" onClick={handleStart}>
+          <button className="ds-btn ds-btn--primary" onClick={start} disabled={busy}>
             Start
           </button>
         )}
         {phase === "running" && (
           <button
             className="ds-btn ds-btn--primary"
-            onClick={handlePause}
+            onClick={pause}
+            disabled={busy}
             title="Hold at the current tick. Resume continues from here; Reset rewinds to the start."
           >
             Pause
@@ -363,7 +310,8 @@ export default function AdminDashboard() {
         {phase === "paused" && (
           <button
             className="ds-btn ds-btn--primary"
-            onClick={handleResume}
+            onClick={resume}
+            disabled={busy}
             title="Continue from the tick the run is holding at"
           >
             Resume
@@ -372,7 +320,8 @@ export default function AdminDashboard() {
         {phase === "finished" && (
           <button
             className="ds-btn ds-btn--primary"
-            onClick={handleRestart}
+            onClick={restart}
+            disabled={busy}
             title="The dataset is exhausted — this rewinds to tick 0 and runs again"
           >
             Restart
@@ -381,7 +330,8 @@ export default function AdminDashboard() {
 
         <button
           className="ds-btn"
-          onClick={() => (hasDataToPurge ? setConfirmReset(true) : handleReset())}
+          onClick={() => (hasDataToPurge ? setConfirmReset(true) : void reset())}
+          disabled={busy}
           title="Rewind to tick 0 and clear every alert feed, on this dashboard and every connected phone"
         >
           Reset
@@ -420,7 +370,7 @@ export default function AdminDashboard() {
             step={50}
             aria-label="Tick interval"
             value={2050 - speed}
-            onChange={(e) => handleSpeedChange(2050 - Number(e.target.value))}
+            onChange={(e) => changeSpeed(2050 - Number(e.target.value))}
           />
           <span className="ds-range-group__value">{speed}ms</span>
         </div>
@@ -430,8 +380,10 @@ export default function AdminDashboard() {
           role="switch"
           aria-checked={autopushEnabled}
           className="ds-switch"
-          onClick={handleToggleAutopush}
-          disabled={togglingAutopush}
+          onClick={() =>
+            control(`turn autopush ${autopushEnabled ? "off" : "on"}`, () => apiSetAutopush(!autopushEnabled))
+          }
+          disabled={busy}
           title={
             autopushEnabled
               ? "Critical and emergency alerts are relayed to the ESP32 automatically. Warnings still need a manual Push."
@@ -455,18 +407,24 @@ export default function AdminDashboard() {
           <button
             className="ds-btn ds-btn--sm"
             onClick={() => failedAlerts.forEach((a) => void pushAlert(a))}
-            disabled={!esp32Connected}
+            disabled={!canRelay(gateway)}
             title={
-              esp32Connected
-                ? "Push every alert that failed to reach the gateway"
-                : "The ESP32 gateway is offline — a resend would fail too"
+              canRelay(gateway)
+                ? "Push again every alert no gateway delivered"
+                : "There is no gateway to carry them, so a resend would fail too"
             }
           >
             Resend all failed ({failedAlerts.length})
           </button>
         )}
-
       </div>
+
+      {problem && (
+        <Notice tone="error" title={`Could not ${problem.what}`} onDismiss={() => setProblem(null)}>
+          {problem.why}
+        </Notice>
+      )}
+      <LinkNotice gateway={gateway} lost={!connected && connectionNonce > 0} />
 
       <GridScope
         history={history}
@@ -476,9 +434,10 @@ export default function AdminDashboard() {
         tripped={tripped}
         phase={phase}
         status={status}
+        connected={connected}
       />
 
-      <GaugeRail gridState={gridState} thresholds={thresholds} />
+      <GaugeRail gridState={gridState} thresholds={thresholds} stale={!connected} />
 
       {/* ── Alert feed | charts ── Wider on the left: the feed is the thing with actions on it. */}
       <div className="ds-grid ds-grid--feed">
@@ -518,12 +477,14 @@ export default function AdminDashboard() {
           </div>
 
           <div className="ds-card__body ds-feedlist">
+            <LoadError what="the alert history" from={load} />
             {visibleAlerts.length === 0 ? (
-              // "Nothing here" and "history still loading" look identical to an operator, and the
-              // wrong one is actively misleading — it says nothing has happened when the record
-              // simply hasn't arrived yet.
+              // "Nothing here", "still loading" and "failed to load" look identical to an operator,
+              // and the wrong one is actively misleading.
               <div className="ds-empty">
-                {!hydrated ? (
+                {load.data === null && load.error ? (
+                  "Only alerts raised from now on will show here."
+                ) : load.loading ? (
                   <>
                     <strong>Loading history…</strong>
                     Restoring the feed from the database.
@@ -544,11 +505,12 @@ export default function AdminDashboard() {
             ) : (
               visibleAlerts.map((alert: DSMAlert) => (
                 <AlertRow
-                  key={keyOf(alert)}
+                  key={alertKey(alert)}
                   alert={alert}
                   outcome={outcomeOf(alert)}
-                  isPushing={pushing.has(keyOf(alert))}
-                  esp32Connected={esp32Connected}
+                  isPushing={pushing.has(alertKey(alert))}
+                  gateway={gateway}
+                  problem={problems[alertKey(alert)]}
                   responses={responsesByAlertId.get(alert.id) ?? []}
                   onPush={pushAlert}
                   onIgnore={ignoreAlert}
@@ -559,11 +521,11 @@ export default function AdminDashboard() {
           </div>
         </div>
 
-        <GridCharts history={history} savings={savings} thresholds={thresholds} />
+        <GridCharts history={history} savings={savingsLoad} thresholds={thresholds} />
       </div>
 
       {/* Approvals, full width. */}
-      <AccountsPanel accountsNonce={accountsNonce} />
+      <AccountsPanel />
 
       {tuning && (
         <ThresholdPanel
@@ -576,7 +538,7 @@ export default function AdminDashboard() {
       {testing && (
         <TestAlertPanel
           gridState={gridState}
-          incentives={incentives}
+          incentives={incentivesLoad}
           onClose={() => setTesting(false)}
           // A composed alert rides no tick, and `broadcast_pushed_alert` goes to consumers only —
           // so without this refetch the operator fires one and watches the feed do nothing.
@@ -587,13 +549,35 @@ export default function AdminDashboard() {
       {confirmReset && (
         <ResetConfirm
           tick={status?.current_tick ?? 0}
-          alertCount={alerts.length}
+          alertCount={feed.length}
           responseCount={allResponses.length}
           consumerCount={consumerCount}
-          onConfirm={handleReset}
+          onConfirm={reset}
           onCancel={() => setConfirmReset(false)}
         />
       )}
     </div>
   );
+}
+
+/** Says when pushes will not get through, or get through without a real board. */
+function LinkNotice({ gateway, lost }: { gateway: GatewayState; lost: boolean }) {
+  if (lost) {
+    return (
+      <Notice tone="error" title="Lost the connection to the server">
+        Reconnecting. Readings and alerts on this page are from before it dropped.
+      </Notice>
+    );
+  }
+  if (gateway === "down") {
+    return (
+      <Notice tone="pending" title="No gateway connected">
+        Alerts you push now reach nobody: they are dropped, not queued. Power the ESP32 gateway, then resend.
+      </Notice>
+    );
+  }
+  if (gateway === "simulated") {
+    return <Notice title="The gateway is simulated">{GATEWAY_HINT.simulated}</Notice>;
+  }
+  return null;
 }

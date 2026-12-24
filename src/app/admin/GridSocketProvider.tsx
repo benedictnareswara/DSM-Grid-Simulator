@@ -8,7 +8,7 @@ import { useGridWebSocket } from "@/hooks/useGridWebSocket";
 type GridSocket = ReturnType<typeof useGridWebSocket>;
 
 interface AdminSocketValue extends GridSocket {
-  /** Bumped by any operator action that changes stored alert history. */
+  /** Moves whenever stored alert history may have changed, so whatever shows it should refetch. */
   historyNonce: number;
   bumpHistory: () => void;
 }
@@ -20,9 +20,14 @@ export function GridSocketProvider({ children }: { children: React.ReactNode }) 
   const socket = useGridWebSocket({ clientType: "admin" });
   const [localNonce, setLocalNonce] = useState(0);
   const bumpHistory = useCallback(() => setLocalNonce((n) => n + 1), []);
-  // A gateway delivery changes stored history just as an operator action does, and everything that
-  // refetches on `historyNonce` (the feed, the sidebar badges) has to hear about it.
-  const historyNonce = localNonce + socket.deliveryNonce;
+  // Deliveries, answers and resets change stored history just as an operator action does, and a
+  // reconnect means this tab may have missed any of them.
+  const historyNonce =
+    localNonce +
+    socket.deliveryNonce +
+    socket.responsesNonce +
+    socket.resetNonce +
+    socket.connectionNonce;
 
   // `socket` is a fresh object every render, so memoising on it buys nothing on its own — but it
   // keeps the identity stable across the renders where only `historyNonce` moved, which is the

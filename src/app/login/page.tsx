@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAuth } from "@/hooks/useAuth";
+import { sessionWasEnded, useAuth } from "@/hooks/useAuth";
 import { AuthShell } from "@/components/AuthShell";
 import { Notice } from "@/components/Notice";
 import type { ApiError } from "@/lib/types";
@@ -89,6 +89,12 @@ export default function LoginPage() {
               className="ds-input"
             />
           </label>
+
+          {!error && sessionWasEnded() && (
+            <Notice tone="pending" title="You were signed out">
+              The server ended your session. It may have expired, or an operator may have changed your account.
+            </Notice>
+          )}
 
           {error &&
             (isPending ? (

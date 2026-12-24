@@ -136,6 +136,8 @@
 }
 
 .ds-chart .ds-title {
+  /* The switch drops below a title it can't fit beside. */
+  flex-wrap: wrap;
   padding: 0 var(--sp-2);
 }
 
@@ -193,10 +195,25 @@
 }
 
 /* ── Modal ──────────────────────────────────────────────────────────── */
+/* A <dialog> stretched over the page, so its own box is the scrim. */
+.ds-modal,
+.ds-sheet-panel {
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  border: none;
+  color: inherit;
+}
+
+.ds-modal::backdrop,
+.ds-sheet-panel::backdrop {
+  background: none;
+}
+
 .ds-modal {
   position: fixed;
   inset: 0;
-  z-index: 100;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -265,7 +282,6 @@
 .ds-sheet-panel {
   position: fixed;
   inset: 0;
-  z-index: 110;
   display: flex;
   justify-content: flex-end;
   background: var(--scrim);

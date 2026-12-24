@@ -10,6 +10,8 @@ import type { ApiError, AuthTokens, User } from "@/lib/types";
  */
 
 const AUTH_KEY = "dsm_auth";
+/** Set when the server ended the session, so the sign-in page can say why it appeared. */
+const ENDED_KEY = "dsm_session_ended";
 
 interface StoredAuth {
   access_token: string;
@@ -24,8 +26,10 @@ const subscribers = new Set<(auth: StoredAuth | null) => void>();
 function setAuthEverywhere(auth: StoredAuth | null) {
   memoryAuth = auth;
   try {
-    if (auth) sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
-    else sessionStorage.removeItem(AUTH_KEY);
+    if (auth) {
+      sessionStorage.setItem(AUTH_KEY, JSON.stringify(auth));
+      sessionStorage.removeItem(ENDED_KEY);
+    } else sessionStorage.removeItem(AUTH_KEY);
   } catch {
     // Private-mode storage failures shouldn't break an otherwise-valid session; it just won't
     // survive a reload.
@@ -67,14 +71,28 @@ export function authHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/** Drop the session locally. Exported so a 4401 socket close can call it. */
-export function clearSession() {
+/** The server refused this session. Signing out on purpose goes through logout() instead. */
+function endSession() {
   setAuthEverywhere(null);
+  try {
+    sessionStorage.setItem(ENDED_KEY, "1");
+  } catch {
+    /* The sign-in page just won't explain itself. */
+  }
+}
+
+/** Whether the sign-in page is showing because the server ended the last session. */
+export function sessionWasEnded(): boolean {
+  try {
+    return sessionStorage.getItem(ENDED_KEY) !== null;
+  } catch {
+    return false;
+  }
 }
 
 const api = (path: string) => path;
 
-async function parseError(res: Response): Promise<ApiError> {
+export async function parseError(res: Response): Promise<ApiError> {
   try {
     const body = await res.json();
     const detail = body?.detail;
@@ -102,7 +120,8 @@ export function refreshSession(): Promise<boolean> {
         body: JSON.stringify({ refresh_token: stored.refresh_token }),
       });
       if (!res.ok) {
-        clearSession();
+        // Only a refusal ends the session; a server error is worth another try later.
+        if (res.status === 401 || res.status === 403) endSession();
         return false;
       }
       const tokens = (await res.json()) as AuthTokens;
@@ -251,7 +270,7 @@ export function useAuth(): UseAuthReturn {
         body: JSON.stringify({ refresh_token: stored.refresh_token }),
       }).catch(() => {});
     }
-    clearSession();
+    setAuthEverywhere(null);
     router.push("/login");
   }, [router]);
 

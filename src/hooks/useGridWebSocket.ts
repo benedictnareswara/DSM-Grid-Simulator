@@ -18,9 +18,10 @@ import {
   IncentiveModel,
 } from "@/lib/types";
 import { wsOrigin } from "@/lib/backend";
-import { accessToken, clearSession, fetchWithAuth, refreshSession } from "@/hooks/useAuth";
-
-const MAX_HISTORY = 120;
+import { accessToken, fetchWithAuth, parseError, refreshSession } from "@/hooks/useAuth";
+import { DELIVERY_GRACE_MS } from "@/lib/constants";
+import { gatewayState, type GatewayReport, type GatewayState } from "@/lib/gateway";
+import { extendTrace, mergeArrival } from "@/lib/live";
 
 /**
  * Close code the backend uses for "your credentials are the problem" — a bad or missing handshake
@@ -42,16 +43,11 @@ interface UseGridWebSocketReturn {
   history: GridState[];
   status: SimulationStatus | null;
   responses: DSMResponse[];
-  esp32Connected: boolean;     // Both: whether the ESP32 gateway is online.
+  gateway: GatewayState;       // Both: what the server last said about the gateway.
   autopushEnabled: boolean;    // Admin: whether high-severity alerts self-push.
   consumerCount: number;       // Admin: how many consumer sockets are attached.
   /** Admin: how many distinct households those sockets belong to. */
   householdCount: number;
-  /**
-   * The session was rejected and could not be refreshed — suspended, deleted, or signed out
-   * elsewhere.
-   */
-  authFailed: boolean;
   /** Increments on every `system_reset`. */
   resetNonce: number;
   /** Increments on every `accounts_changed`. */
@@ -67,7 +63,16 @@ interface UseGridWebSocketReturn {
    * another device.
    */
   remoteDecisions: Record<string, { accepted: boolean; respondedAt: string }>;
-  clearAlerts: () => void;
+  /**
+   * Increments each time the socket opens. Nothing sent while it was down is replayed, so anything
+   * built from stored history has to be fetched again.
+   */
+  connectionNonce: number;
+  /**
+   * Call before fetching stored history; call the returned function once it has loaded. Whatever was
+   * live beforehand is in that history, or was cleared by a reset this tab missed.
+   */
+  snapshotLive: () => () => void;
 }
 
 /** How long to wait for a burst of answers to finish before refetching. */
@@ -106,7 +111,8 @@ export function useGridWebSocket({
   const [history, setHistory] = useState<GridState[]>([]);
   const [status, setStatus] = useState<SimulationStatus | null>(null);
   const [responses, setResponses] = useState<DSMResponse[]>([]);
-  const [esp32Connected, setEsp32Connected] = useState(false);
+  const [gatewayReport, setGatewayReport] = useState<GatewayReport | null>(null);
+  const [connectionNonce, setConnectionNonce] = useState(0);
   const [autopushEnabled, setAutopushEnabled] = useState(false);
   const [consumerCount, setConsumerCount] = useState(0);
   const [householdCount, setHouseholdCount] = useState(0);
@@ -118,15 +124,32 @@ export function useGridWebSocket({
   const [remoteDecisions, setRemoteDecisions] = useState<
     Record<string, { accepted: boolean; respondedAt: string }>
   >({});
-  const [authFailed, setAuthFailed] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const responseSettleRef = useRef<NodeJS.Timeout | null>(null);
   const deliverySettleRef = useRef<NodeJS.Timeout | null>(null);
 
-  const clearAlerts = useCallback(() => {
-    setAlerts([]);
-    setPushedAlerts([]);
+  // Read by snapshotLive, which runs outside render.
+  const liveRef = useRef({ alerts, pushedAlerts, responses, remoteDecisions });
+  useEffect(() => {
+    liveRef.current = { alerts, pushedAlerts, responses, remoteDecisions };
+  }, [alerts, pushedAlerts, responses, remoteDecisions]);
+
+  const snapshotLive = useCallback(() => {
+    const before = liveRef.current;
+    const without = <T,>(old: T[]) => (prev: T[]) => {
+      const next = prev.filter((x) => !old.includes(x));
+      return next.length === prev.length ? prev : next;
+    };
+    return () => {
+      setAlerts(without(before.alerts));
+      setPushedAlerts(without(before.pushedAlerts));
+      setResponses(without(before.responses));
+      setRemoteDecisions((prev) => {
+        const kept = Object.entries(prev).filter(([id, d]) => before.remoteDecisions[id] !== d);
+        return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+      });
+    };
   }, []);
 
   useEffect(() => {
@@ -150,11 +173,16 @@ export function useGridWebSocket({
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (isCleaningUp) return;
         setConnected(true);
-        setAuthFailed(false);
+        setConnectionNonce((n) => n + 1);
+        // Households are only told the run state when it changes, so what this tab last heard may be
+        // out of date.
+        if (clientType === "consumer") setStatus(null);
       };
 
       ws.onmessage = (event) => {
+        if (isCleaningUp) return;
         try {
           const msg: TickMessage | PushedAlertMessage = JSON.parse(event.data);
 
@@ -164,10 +192,7 @@ export function useGridWebSocket({
             // Only update grid state if state has actual data
             if (state.tick !== undefined) {
               setGridState(state);
-              setHistory((prev) => {
-                const next = [...prev, state];
-                return next.length > MAX_HISTORY ? next.slice(-MAX_HISTORY) : next;
-              });
+              setHistory((prev) => extendTrace(prev, state));
               // `status` is only broadcast on control actions, so keep its position in step with
               // the ticks, or the progress bar freezes at whatever tick the last button press
               // happened on.
@@ -193,8 +218,8 @@ export function useGridWebSocket({
             }
           } else if (clientType === "consumer" && msg.type === "pushed_alert" && msg.alert) {
             // Consumer: receives admin-approved alerts
-            const alert = msg.alert as DSMAlert;
-            setPushedAlerts((prev) => [alert, ...prev].slice(0, maxAlerts));
+            const alert = { ...(msg.alert as DSMAlert), received_at: Date.now() };
+            setPushedAlerts((prev) => mergeArrival(prev, alert).slice(0, maxAlerts));
           } else if (msg.type === "status" && msg.data) {
             setStatus(msg.data as SimulationStatus);
           } else if (msg.type === "dsm_response") {
@@ -226,7 +251,7 @@ export function useGridWebSocket({
             }, RESPONSE_SETTLE_MS);
           } else if (msg.type === "esp32_status") {
             // Live ESP32 gateway connection state, for admin and consumer alike.
-            setEsp32Connected(Boolean(msg.connected));
+            setGatewayReport({ connected: Boolean(msg.connected), simulated: Boolean(msg.simulated) });
           } else if (msg.type === "autopush_status") {
             // Admin: autopush toggle state — broadcast on change, and sent once on connect so
             // multiple tabs agree.
@@ -273,20 +298,22 @@ export function useGridWebSocket({
       };
 
       ws.onclose = (event) => {
-        setConnected(false);
+        // A replaced socket closes after its successor opens (React's dev double-mount), and must
+        // not mark the live one offline.
         if (isCleaningUp) return;
+        setConnected(false);
+        // Only this socket reports the gateway, so its last word is no longer known to be true.
+        setGatewayReport(null);
 
         if (event.code === WS_UNAUTHORIZED) {
           // Two very different causes land here and they need different handling.
           refreshSession().then((ok) => {
             if (isCleaningUp) return;
-            if (ok) {
-              reconnectTimeoutRef.current = setTimeout(connect, 200);
-            } else {
-              console.warn("[WS] Session is no longer valid — signing out");
-              setAuthFailed(true);
-              clearSession();
+            if (ok || accessToken()) {
+              // Refreshed, or the refresh itself could not get through and the session still stands.
+              reconnectTimeoutRef.current = setTimeout(connect, ok ? 200 : 2000);
             }
+            // Otherwise the session is over, and useAuth has already told the page.
           });
           return;
         }
@@ -323,7 +350,7 @@ export function useGridWebSocket({
     };
   }, [clientType, maxAlerts]);
 
-  return { connected, gridState, alerts, pushedAlerts, history, status, responses, esp32Connected, autopushEnabled, consumerCount, householdCount, authFailed, resetNonce, accountsNonce, responsesNonce, deliveryNonce, thresholds, remoteDecisions, clearAlerts };
+  return { connected, gridState, alerts, pushedAlerts, history, status, responses, gateway: gatewayState(gatewayReport), autopushEnabled, consumerCount, householdCount, resetNonce, accountsNonce, responsesNonce, deliveryNonce, thresholds, remoteDecisions, connectionNonce, snapshotLive };
 }
 
 // ── API Helpers ──
@@ -343,8 +370,44 @@ export interface RelayResult {
   esp32_connected: boolean;
 }
 
-const post = <T>(path: string): Promise<T> =>
-  fetchWithAuth(path, { method: "POST" }).then((r) => r.json() as Promise<T>);
+/** A reply from the server that was not a success. Anything else thrown means there was no reply. */
+export class ApiRequestError extends Error {
+  constructor(
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
+async function refusal(res: Response): Promise<ApiRequestError> {
+  const { code, message } = await parseError(res);
+  return new ApiRequestError(code, message);
+}
+
+/**
+ * JSON from an endpoint, or a thrown ApiRequestError carrying the server's own message. An error answer must
+ * never pass for data: an empty list and a failed request mean different things on screen.
+ */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetchWithAuth(path, init);
+  if (!res.ok) throw await refusal(res);
+  return res.json() as Promise<T>;
+}
+
+const post = <T>(path: string, init: RequestInit = {}): Promise<T> =>
+  request<T>(path, { method: "POST", ...init });
+
+const jsonBody = (body: unknown): RequestInit => ({
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/** What to show for a failed call: the server's words, or that it could not be reached. */
+export function errorText(err: unknown): string {
+  // fetch() reports a dead connection as a bare TypeError ("Failed to fetch").
+  return err instanceof ApiRequestError ? err.message : "Could not reach the server.";
+}
 
 /** Start the simulation from its current tick. */
 export async function apiStart(): Promise<ControlResult> {
@@ -380,11 +443,7 @@ export async function apiSetAutopush(enabled: boolean): Promise<ControlResult> {
 
 /** Relay an alert to the gateway for delivery. */
 export async function apiPushAlert(alert: Partial<DSMAlert>): Promise<RelayResult> {
-  return fetchWithAuth("/api/alert/push", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(alert),
-  }).then((r) => r.json() as Promise<RelayResult>);
+  return post("/api/alert/push", jsonBody(alert));
 }
 
 /** Answer an alert on behalf of the signed-in household. */
@@ -393,7 +452,10 @@ export async function apiRespondToAlert(
   accepted: boolean
 ): Promise<RelayResult & { alert_id: string; accepted: boolean }> {
   // No user id in the call: the backend takes it from the access token.
-  return post(`/api/alert/${alertId}/respond?accepted=${accepted}`);
+  // Bounded, because a phone leaving Wi-Fi can hang a request for minutes with "Sending" on screen.
+  return post(`/api/alert/${alertId}/respond?accepted=${accepted}`, {
+    signal: AbortSignal.timeout(DELIVERY_GRACE_MS),
+  });
 }
 
 // ── Persisted history ──
@@ -410,14 +472,12 @@ export interface AlertHistoryQuery {
 
 /** A page of triggered alerts for the operator. */
 export async function apiGetAlertHistory(q: AlertHistoryQuery = {}): Promise<PersistedAlert[]> {
-  return fetchWithAuth(`/api/alerts${queryString(q)}`).then((r) => (r.ok ? r.json() : []));
+  return request(`/api/alerts${queryString(q)}`);
 }
 
 /** Total triggered alerts. */
 export async function apiGetAlertCount(): Promise<number> {
-  return fetchWithAuth("/api/alerts/count").then(async (r) =>
-    r.ok ? (await r.json()).total ?? 0 : 0
-  );
+  return request<{ total: number }>("/api/alerts/count").then((r) => r.total);
 }
 
 /** Filters for `apiGetParticipation`. Every field is optional. */
@@ -448,19 +508,12 @@ function queryString(q: object): string {
 export async function apiGetParticipation(
   q: ParticipationQuery = {}
 ): Promise<ParticipationEntry[]> {
-  return fetchWithAuth(`/api/participation${queryString(q)}`).then((r) =>
-    r.ok ? r.json() : []
-  );
+  return request(`/api/participation${queryString(q)}`);
 }
 
 /** Retune the engine. */
-export async function apiSetThresholds(next: Thresholds): Promise<boolean> {
-  const res = await fetchWithAuth("/api/thresholds", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(next),
-  });
-  return res.ok;
+export async function apiSetThresholds(next: Thresholds): Promise<void> {
+  await post("/api/thresholds", jsonBody(next));
 }
 
 /** Compose an alert by hand and push it down the ordinary path. */
@@ -469,51 +522,23 @@ export async function apiPushTestAlert(req: {
   severity: string;
   duration_minutes: number;
   target_reduction_w?: number;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
-  const res = await fetchWithAuth("/api/alert/test", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
-  });
-  if (res.ok) return { ok: true };
-  const detail = await res
-    .json()
-    .then((d) => (typeof d?.detail === "string" ? d.detail : null))
-    .catch(() => null);
-  return { ok: false, error: detail ?? `The backend rejected the alert (${res.status}).` };
+}): Promise<void> {
+  await post("/api/alert/test", jsonBody(req));
 }
-
-/** Empty summaries rather than null, so a caller can render zeros without a branch. */
-const EMPTY_SAVINGS: SavingsSummary = {
-  accepted_count: 0,
-  declined_count: 0,
-  households: 0,
-  total_kwh: 0,
-  total_credit_idr: 0,
-  offered_kwh: 0,
-  offered_alerts: 0,
-  current_streak: 0,
-  streak_multiplier: 1,
-  by_severity: [],
-  by_parameter: [],
-  series: [],
-};
 
 /** Programme-wide modelled savings. Admin only. */
 export async function apiGetSavings(): Promise<SavingsSummary> {
-  return fetchWithAuth("/api/savings").then((r) => (r.ok ? r.json() : EMPTY_SAVINGS));
+  return request("/api/savings");
 }
 
 /** This household's own modelled savings. */
 export async function apiGetMySavings(): Promise<SavingsSummary> {
-  return fetchWithAuth("/api/savings/mine").then((r) =>
-    r.ok ? r.json() : EMPTY_SAVINGS
-  );
+  return request("/api/savings/mine");
 }
 
 /** The incentive model, so a client can explain a figure without restating it. */
-export async function apiGetIncentiveModel(): Promise<IncentiveModel | null> {
-  return fetchWithAuth("/api/incentives").then((r) => (r.ok ? r.json() : null));
+export async function apiGetIncentiveModel(): Promise<IncentiveModel> {
+  return request("/api/incentives");
 }
 
 /**
@@ -522,9 +547,7 @@ export async function apiGetIncentiveModel(): Promise<IncentiveModel | null> {
 export async function apiGetParticipationCount(
   q: Omit<ParticipationQuery, "limit" | "offset"> = {}
 ): Promise<number> {
-  return fetchWithAuth(`/api/participation/count${queryString(q)}`).then(async (r) =>
-    r.ok ? (await r.json()).total ?? 0 : 0
-  );
+  return request<{ total: number }>(`/api/participation/count${queryString(q)}`).then((r) => r.total);
 }
 
 /** Mark an alert ignored, or undo it. */
@@ -542,14 +565,12 @@ export async function apiIgnoreAlert(
 export async function apiGetAudit(
   q: { limit?: number; offset?: number; action?: string; target_id?: string } = {}
 ): Promise<AuditEntry[]> {
-  return fetchWithAuth(`/api/audit${queryString(q)}`).then((r) => (r.ok ? r.json() : []));
+  return request(`/api/audit${queryString(q)}`);
 }
 
 /** Total uncleared audit entries, for the pager. */
 export async function apiGetAuditCount(): Promise<number> {
-  return fetchWithAuth("/api/audit/count").then(async (r) =>
-    r.ok ? (await r.json()).total ?? 0 : 0
-  );
+  return request<{ total: number }>("/api/audit/count").then((r) => r.total);
 }
 
 /** Empty the operator's view of the audit log. */
@@ -557,28 +578,29 @@ export async function apiClearAudit(): Promise<MutationResult> {
   return mutate("/api/audit/clear");
 }
 
-/** One account plus its activity summary, for the account detail page. */
+/** One account plus its activity summary, or null when there is no such account. */
 export async function apiGetUserProfile(id: string): Promise<UserProfile | null> {
-  return fetchWithAuth(`/api/audit/user/${id}`).then((r) => (r.ok ? r.json() : null));
+  const res = await fetchWithAuth(`/api/audit/user/${id}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw await refusal(res);
+  return res.json();
 }
 
 /** This household's delivered alerts, for rehydrating the feed after a reload. */
 export async function apiGetMyAlertHistory(): Promise<PersistedAlert[]> {
-  return fetchWithAuth("/api/alerts/mine").then((r) => (r.ok ? r.json() : []));
+  return request("/api/alerts/mine");
 }
 
 // ── Account management (admin) ──
 
-/** Every account, for the Accounts panel. Returns [] rather than throwing. */
+/** Every account. */
 export async function apiListUsers(): Promise<User[]> {
-  return fetchWithAuth("/api/admin/users").then((r) => (r.ok ? r.json() : []));
+  return request("/api/admin/users");
 }
 
 /** Account totals for the dashboard tile. */
 export async function apiGetUserCounts(): Promise<{ total: number; pending: number }> {
-  return fetchWithAuth("/api/admin/users/count").then(async (r) =>
-    r.ok ? await r.json() : { total: 0, pending: 0 }
-  );
+  return request("/api/admin/users/count");
 }
 
 /** The shape every account mutation returns. */
@@ -588,9 +610,9 @@ export interface MutationResult {
   message?: string;
 }
 
-async function mutate(path: string, method = "POST"): Promise<MutationResult> {
+async function mutate(path: string, init: RequestInit = {}): Promise<MutationResult> {
   try {
-    const res = await fetchWithAuth(path, { method });
+    const res = await fetchWithAuth(path, { method: "POST", ...init });
     const body = await res.json().catch(() => ({}));
     return {
       ok: res.ok,
@@ -598,7 +620,7 @@ async function mutate(path: string, method = "POST"): Promise<MutationResult> {
       message: body?.detail?.message ?? body?.message,
     };
   } catch {
-    return { ok: false, status: 0, message: "Could not reach the backend." };
+    return { ok: false, status: 0, message: "Could not reach the server." };
   }
 }
 
@@ -619,15 +641,10 @@ export async function apiReinstateUser(id: string) {
 
 /** Delete an account. The audit entries naming it survive by design. */
 export async function apiDeleteUser(id: string) {
-  return mutate(`/api/admin/users/${id}`, "DELETE");
+  return mutate(`/api/admin/users/${id}`, { method: "DELETE" });
 }
 
 /** Set a household's password. */
 export async function apiSetUserPassword(id: string, password: string) {
-  const res = await fetchWithAuth(`/api/admin/users/${id}/password`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password }),
-  });
-  return { ok: res.ok, status: res.status, body: await res.json().catch(() => ({})) };
+  return mutate(`/api/admin/users/${id}/password`, jsonBody({ password }));
 }

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Icon, type IconName } from "@/components/Icon";
 import { useAuth } from "@/hooks/useAuth";
+import { useFetched } from "@/hooks/useFetched";
 import { useTheme } from "@/hooks/useTheme";
 import {
   apiGetAlertCount,
@@ -14,6 +15,9 @@ import {
 } from "@/hooks/useGridWebSocket";
 import { useAdminSocket } from "./GridSocketProvider";
 import { BrinEmblem } from "@/components/Brand";
+import { GatewayBadge } from "@/components/GatewayBadge";
+import { ReadingsBadge } from "@/components/ReadingsBadge";
+import { alertKey } from "@/lib/live";
 import type { ThemePreference } from "@/lib/theme";
 
 /** The admin shell's navigation rail. */
@@ -35,21 +39,23 @@ const NAV: NavItem[] = [
 ];
 
 interface Counts {
-  alerts: number | null;
-  responses: number | null;
-  accounts: number | null;
-  audit: number | null;
+  alerts: number;
+  responses: number;
+  accounts: number;
+  audit: number;
   /** Not a nav badge — drives the "waiting for approval" dot. */
-  pendingAccounts: number | null;
+  pendingAccounts: number;
 }
 
-const EMPTY_COUNTS: Counts = {
-  alerts: null,
-  responses: null,
-  accounts: null,
-  audit: null,
-  pendingAccounts: null,
-};
+async function loadCounts(): Promise<Counts> {
+  const [alerts, responses, users, audit] = await Promise.all([
+    apiGetAlertCount(),
+    apiGetParticipationCount(),
+    apiGetUserCounts(),
+    apiGetAuditCount(),
+  ]);
+  return { alerts, responses, audit, accounts: users.total, pendingAccounts: users.pending };
+}
 
 const THEMES: { id: ThemePreference; icon: IconName; label: string }[] = [
   { id: "light", icon: "sun", label: "Light" },
@@ -62,51 +68,37 @@ export function AdminSidebar() {
   const { username, logout } = useAuth();
   const { preference, setTheme } = useTheme();
   const {
+    alerts,
     connected,
-    esp32Connected,
+    connectionNonce,
+    gateway,
     householdCount,
     consumerCount,
     accountsNonce,
-    responsesNonce,
     historyNonce,
   } = useAdminSocket();
 
-  const [counts, setCounts] = useState<Counts>(EMPTY_COUNTS);
+  // Alerts raised by a tick arrive on the socket, ahead of any refetch.
+  const newest = alerts.length > 0 ? alertKey(alerts[0]) : "";
+  // A missing badge is not a reason to break the nav, so a failure here just leaves them out.
+  const counts = useFetched("counts", `${accountsNonce}|${historyNonce}|${newest}`, loadCounts).data;
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Refetch on all three nonces.
   useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      apiGetAlertCount(),
-      apiGetParticipationCount(),
-      apiGetUserCounts(),
-      apiGetAuditCount(),
-    ])
-      .then(([alerts, responses, users, audit]) => {
-        if (cancelled) return;
-        setCounts({
-          alerts,
-          responses,
-          audit,
-          accounts: users.total,
-          pendingAccounts: users.pending,
-        });
-      })
-      .catch(() => {
-        // A missing badge is not a reason to break the nav.
-      });
-    return () => {
-      cancelled = true;
+    if (!drawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawerOpen(false);
     };
-  }, [accountsNonce, responsesNonce, historyNonce]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
 
   const isActive = (href: string) =>
     href === "/admin" ? pathname === "/admin" : pathname.startsWith(href);
 
   return (
     <>
-      {/* Narrow-screen bar. */}
+      {/* Narrow-screen bar. The gateway's state rides it, because the rail is hidden. */}
       <div className="ds-topbar">
         <button
           className="ds-btn ds-btn--icon ds-btn--ghost"
@@ -120,7 +112,11 @@ export function AdminSidebar() {
           <BrinEmblem size={24} />
           DSM Grid
         </span>
-        <StatusDots connected={connected} esp32Connected={esp32Connected} />
+        {connected ? (
+          <GatewayBadge gateway={gateway} label="Gateway" />
+        ) : (
+          <ReadingsBadge connected={false} everConnected={connectionNonce > 0} />
+        )}
       </div>
 
       {drawerOpen && (
@@ -143,11 +139,17 @@ export function AdminSidebar() {
         <nav className="ds-sidebar__nav" aria-label="Sections">
           {NAV.map((item) => {
             const active = isActive(item.href);
-            const badge = item.count ? counts[item.count] : null;
+            const badge = (item.count && counts?.[item.count]) ?? 0;
+            const waiting = item.href === "/admin/accounts" ? counts?.pendingAccounts ?? 0 : 0;
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                // The collapsed rail shows only the icon, so the name can't depend on the words.
+                aria-label={[item.label, badge > 0 && badge, waiting > 0 && `${waiting} waiting for approval`]
+                  .filter(Boolean)
+                  .join(", ")}
+                title={item.label}
                 className={`ds-navitem ${active ? "ds-navitem--active" : ""}`}
                 aria-current={active ? "page" : undefined}
                 // Closes the narrow-screen drawer on the click that navigates.
@@ -155,36 +157,26 @@ export function AdminSidebar() {
               >
                 <Icon name={item.icon} size={18} className="ds-navitem__icon" />
                 <span className="ds-navitem__label">{item.label}</span>
-                {badge !== null && badge > 0 && (
+                {badge > 0 && (
                   <span className="ds-navitem__count">{badge.toLocaleString()}</span>
                 )}
-                {item.href === "/admin/accounts" &&
-                  (counts.pendingAccounts ?? 0) > 0 && (
-                    <span
-                      className="ds-navitem__flag"
-                      title={`${counts.pendingAccounts} waiting for approval`}
-                    />
-                  )}
+                {waiting > 0 && (
+                  <span className="ds-navitem__flag" title={`${waiting} waiting for approval`} />
+                )}
               </Link>
             );
           })}
         </nav>
 
         <div className="ds-sidebar__status">
-          <StatusRow
-            label="Readings"
-            ok={connected}
-            okText="Live"
-            offText="Offline"
-            title="Grid telemetry, streamed from the backend"
-          />
-          <StatusRow
-            label="Gateway"
-            ok={esp32Connected}
-            okText="Up"
-            offText="Down"
-            title="Alerts reach households only through the ESP32 gateway. With it down, a push is dropped rather than queued."
-          />
+          <div className="ds-sidebar__statrow">
+            <span className="ds-sidebar__statlabel">Readings</span>
+            <ReadingsBadge connected={connected} everConnected={connectionNonce > 0} />
+          </div>
+          <div className="ds-sidebar__statrow">
+            <span className="ds-sidebar__statlabel">Gateway</span>
+            <GatewayBadge gateway={gateway} />
+          </div>
           <div className="ds-sidebar__statrow">
             <span className="ds-sidebar__statlabel">Households</span>
             <span className="ds-sidebar__statvalue">
@@ -238,55 +230,5 @@ export function AdminSidebar() {
         </div>
       </aside>
     </>
-  );
-}
-
-function StatusRow({
-  label,
-  ok,
-  okText,
-  offText,
-  title,
-}: {
-  label: string;
-  ok: boolean;
-  okText: string;
-  offText: string;
-  title: string;
-}) {
-  return (
-    <div className="ds-sidebar__statrow" title={title}>
-      <span className="ds-sidebar__statlabel">{label}</span>
-      <span className={`ds-badge ${ok ? "ds-badge--live" : "ds-badge--offline"}`}>
-        <span className="ds-dot" />
-        {ok ? okText : offText}
-      </span>
-    </div>
-  );
-}
-
-/** The two dots that ride the narrow-screen bar, where the rail is hidden. */
-function StatusDots({
-  connected,
-  esp32Connected,
-}: {
-  connected: boolean;
-  esp32Connected: boolean;
-}) {
-  return (
-    <span className="ds-topbar__dots">
-      <span
-        className={`ds-badge ${connected ? "ds-badge--live" : "ds-badge--offline"}`}
-        title={connected ? "Readings live" : "Readings offline"}
-      >
-        <span className="ds-dot" />
-      </span>
-      <span
-        className={`ds-badge ${esp32Connected ? "ds-badge--live" : "ds-badge--offline"}`}
-        title={esp32Connected ? "Gateway up" : "Gateway down"}
-      >
-        <span className="ds-dot" />
-      </span>
-    </span>
   );
 }

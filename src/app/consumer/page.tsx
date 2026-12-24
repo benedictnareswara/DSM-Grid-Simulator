@@ -34,6 +34,7 @@ import {
   topSpeedBonus,
 } from "@/lib/domain";
 import { DELIVERY_GRACE_MS } from "@/lib/constants";
+import { canRelay } from "@/lib/gateway";
 import { Metric } from "@/components/Metric";
 import { Notice } from "@/components/Notice";
 import { Icon, type IconName } from "@/components/Icon";
@@ -96,8 +97,7 @@ export default function ConsumerApp() {
     connected,
     gridState,
     pushedAlerts,
-    esp32Connected,
-    authFailed,
+    gateway,
     resetNonce,
     // Answers this household gave on another device, echoed back through the gateway.
     remoteDecisions,
@@ -106,12 +106,6 @@ export default function ConsumerApp() {
     maxAlerts: 100,
   });
   const notifications = useAlertNotifications();
-
-  // The socket was rejected and could not be refreshed — this household was suspended or deleted
-  // while the app was open.
-  useEffect(() => {
-    if (authFailed) router.replace("/login");
-  }, [authFailed, router]);
 
   const [tab, setTab] = useState<Tab>("alerts");
   const [noticeDismissed, setNoticeDismissed] = useState(false);
@@ -355,7 +349,7 @@ export default function ConsumerApp() {
             Readings
           </span>
           <span
-            className={`ds-badge ${esp32Connected ? "ds-badge--live" : "ds-badge--offline"}`}
+            className={`ds-badge ${canRelay(gateway) ? "ds-badge--live" : "ds-badge--offline"}`}
             title="Alerts reach this phone only through the ESP32 gateway"
           >
             <span className="ds-dot" />
@@ -372,7 +366,7 @@ export default function ConsumerApp() {
         {tab === "alerts" && (
           <>
             {/* The state the fail-closed design actually produces, said out loud. */}
-            {!esp32Connected && (
+            {!canRelay(gateway) && (
               <div className="ds-notice ds-notice--warn">
                 <div className="ds-notice__body">
                   <strong>Alerts can&rsquo;t reach you right now.</strong> The gateway that

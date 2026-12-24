@@ -274,3 +274,11 @@
     background-position: 0 50%;
   }
 }
+
+/* A run of key=value pairs, which must wrap or it pushes the last column off the page. */
+.ds-table__detail-text {
+  min-width: 180px;
+  max-width: 420px;
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}

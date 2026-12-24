@@ -16,6 +16,8 @@ import {
   Label,
 } from "recharts";
 import { DEFAULT_THRESHOLDS, type GridState, type SavingsSummary, type Thresholds } from "@/lib/types";
+import type { Fetched } from "@/hooks/useFetched";
+import { LoadError } from "@/components/LoadError";
 import { useTheme } from "@/hooks/useTheme";
 
 /**
@@ -49,9 +51,9 @@ function useChartColors() {
 type ChartView = "demand" | "frequency" | "savings";
 
 const VIEWS: { id: ChartView; label: string; title: string }[] = [
-  { id: "demand", label: "Demand", title: "Demand vs renewable generation" },
-  { id: "frequency", label: "Freq / price", title: "Frequency & retail price" },
-  { id: "savings", label: "Saved", title: "Cumulative energy shifted" },
+  { id: "demand", label: "Demand", title: "Demand and renewables" },
+  { id: "frequency", label: "Freq / price", title: "Frequency and price" },
+  { id: "savings", label: "Saved", title: "Energy shifted so far" },
 ];
 
 /** The three views of the run, in one card. */
@@ -61,7 +63,7 @@ export function GridCharts({
   thresholds,
 }: {
   history: GridState[];
-  savings: SavingsSummary | null;
+  savings: Fetched<SavingsSummary>;
   /** Live, for the trip lines. Falls back to the compiled-in defaults. */
   thresholds: Thresholds | null;
 }) {
@@ -81,8 +83,8 @@ export function GridCharts({
     renewable: s.parameters.renewable_fraction * 100,
   }));
 
-  // Already cumulative and already thinned by the backend (see routes_savings._series).
-  const savingsData = (savings?.series ?? []).map((p) => ({
+  // Already cumulative and already thinned by the server (src/server/savings.ts).
+  const savingsData = (savings.data?.series ?? []).map((p) => ({
     tick: p.tick,
     kwh: p.kwh,
     credit: p.credit_idr,
@@ -122,10 +124,17 @@ export function GridCharts({
         </span>
       </div>
 
-      {view === "demand" && (
+      {view !== "savings" && chartData.length < 2 && (
+        <div className="ds-empty">
+          <strong>No trace yet</strong>
+          It draws as readings arrive.
+        </div>
+      )}
+
+      {view === "demand" && chartData.length > 1 && (
         <ResponsiveContainer width="100%" height={240}>
           {/* Two Y axes, not one. */}
-          <AreaChart data={chartData} margin={{ top: 18, right: 8, bottom: 0, left: -4 }}>
+          <AreaChart data={chartData} margin={{ top: 26, right: 8, bottom: 0, left: -4 }}>
             <defs>
               <linearGradient id="demandGrad" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="5%" stopColor={c.accent} stopOpacity={0.22} />
@@ -190,15 +199,16 @@ export function GridCharts({
               stroke={c.renew}
               fill="url(#renewGrad)"
               name="Renewable (%)"
+              strokeDasharray="7 3"
               strokeWidth={2}
             />
           </AreaChart>
         </ResponsiveContainer>
       )}
 
-      {view === "frequency" && (
+      {view === "frequency" && chartData.length > 1 && (
         <ResponsiveContainer width="100%" height={240}>
-          <LineChart data={chartData} margin={{ top: 18, right: 8, bottom: 0, left: -4 }}>
+          <LineChart data={chartData} margin={{ top: 26, right: 8, bottom: 0, left: -4 }}>
             <CartesianGrid strokeDasharray="3 3" stroke={c.line} vertical={false} />
             <XAxis dataKey="time" tick={axisTick} stroke={c.line} tickLine={false} />
             <YAxis
@@ -260,6 +270,7 @@ export function GridCharts({
               stroke={c.renew}
               dot={false}
               name="Retail price (Rp/kWh)"
+              strokeDasharray="7 3"
               strokeWidth={2}
             />
           </LineChart>
@@ -267,7 +278,16 @@ export function GridCharts({
       )}
 
       {view === "savings" &&
-        (savingsData.length === 0 ? (
+        (savings.data === null ? (
+          savings.error ? (
+            <LoadError what="the energy totals" from={savings} />
+          ) : (
+            <div className="ds-empty" role="status">
+              <strong>Loading…</strong>
+              Fetching the energy totals.
+            </div>
+          )
+        ) : savingsData.length === 0 ? (
           // A flat line at zero and "nobody has accepted anything yet" look identical, and only one
           // of them means the programme is working.
           <div className="ds-empty">
@@ -276,7 +296,7 @@ export function GridCharts({
           </div>
         ) : (
           <ResponsiveContainer width="100%" height={240}>
-            <AreaChart data={savingsData} margin={{ top: 18, right: 8, bottom: 0, left: -4 }}>
+            <AreaChart data={savingsData} margin={{ top: 26, right: 8, bottom: 0, left: -4 }}>
               <defs>
                 <linearGradient id="savedGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor={c.accent} stopOpacity={0.26} />

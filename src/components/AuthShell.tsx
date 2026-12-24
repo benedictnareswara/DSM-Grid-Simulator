@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useTheme } from "@/hooks/useTheme";
 import { BrinEmblem } from "./Brand";
 
 /** The sign-in / registration shell: form on the left, grid artwork on the right. */
@@ -9,6 +10,8 @@ export function AuthShell({
   subtitle: string;
   children: ReactNode;
 }) {
+  // Follows the system's light and dark setting while the page stays open.
+  useTheme();
   return (
     <div className="ds-auth-split">
       <div className="ds-auth-split__form">

@@ -3,8 +3,11 @@
 import { useEffect, useState } from "react";
 import { apiGetAlertHistory } from "@/hooks/useGridWebSocket";
 import type { AlertOutcome, PersistedAlert } from "@/lib/types";
+import { useFetched } from "@/hooks/useFetched";
+import { LoadError } from "@/components/LoadError";
 import { PageHeader } from "@/components/PageHeader";
 import { Pager } from "@/components/Pager";
+import { plainTitle } from "@/lib/domain";
 import { fmt } from "@/lib/format";
 import { FilterBar, FilterSelect, options } from "@/components/FilterBar";
 import { SEVERITIES, PARAMETERS, OUTCOMES, DELIVERY_GRACE_MS } from "@/lib/constants";
@@ -32,42 +35,27 @@ export default function AlertHistoryPage() {
   // Refetch when stored history moves (a push, a gateway delivery), so a row read mid-flight as
   // "sending…" settles here without a reload.
   const { historyNonce } = useAdminSocket();
-  const [rows, setRows] = useState<PersistedAlert[]>([]);
   const [recheck, setRecheck] = useState(0);
   const [offset, setOffset] = useState(0);
   const [severity, setSeverity] = useState("");
   const [parameter, setParameter] = useState("");
   const [outcome, setOutcome] = useState("");
 
-  // Loading is *derived*, not set at the top of the effect.
-  const query = JSON.stringify({ offset, severity, parameter, outcome });
-  const [loadedQuery, setLoadedQuery] = useState<string | null>(null);
-  const loading = loadedQuery !== query;
-
-  useEffect(() => {
-    let cancelled = false;
-    apiGetAlertHistory({ limit: LIMIT, offset, severity, parameter, outcome })
-      .then((r) => {
-        if (cancelled) return;
-        setRows(r);
-        setLoadedQuery(query);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadedQuery(query);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [query, offset, severity, parameter, outcome, historyNonce, recheck]);
+  const load = useFetched(
+    JSON.stringify({ offset, severity, parameter, outcome }),
+    `${historyNonce}|${recheck}`,
+    () => apiGetAlertHistory({ limit: LIMIT, offset, severity, parameter, outcome })
+  );
+  const rows = load.data ?? [];
 
   // A "sending…" row settles one way or the other within the grace window; nothing is broadcast
   // when the echo never comes, so look again just after.
-  const awaitingEcho = rows.some((r) => r.outcome === "sending");
+  const awaitingEcho = load.data?.some((r) => r.outcome === "sending") ?? false;
   useEffect(() => {
     if (!awaitingEcho) return;
     const t = setTimeout(() => setRecheck((n) => n + 1), DELIVERY_GRACE_MS + 1_000);
     return () => clearTimeout(t);
-  }, [awaitingEcho, rows]);
+  }, [awaitingEcho, load.data]);
 
   // Any filter change invalidates the current page number.
   function filter(setter: (v: string) => void, value: string) {
@@ -111,15 +99,24 @@ export default function AlertHistoryPage() {
         />
       </FilterBar>
 
-      {loading ? (
-        <div className="ds-skeleton ds-skeleton--table" />
-      ) : rows.length === 0 ? (
+      <LoadError what="the alert history" from={load} />
+
+      {load.loading ? (
+        <div className="ds-skeleton ds-skeleton--table" role="status" aria-label="Loading alerts" />
+      ) : load.data === null ? null : rows.length === 0 ? (
         <div className="ds-card">
           <div className="ds-empty">
-            <strong>Nothing matches</strong>
-            {severity || parameter || outcome
-              ? "Try clearing the filters."
-              : "Run the simulation to generate alerts."}
+            {severity || parameter || outcome ? (
+              <>
+                <strong>Nothing matches</strong>
+                Try clearing the filters.
+              </>
+            ) : (
+              <>
+                <strong>No alerts yet</strong>
+                Run the simulation to generate some.
+              </>
+            )}
           </div>
         </div>
       ) : (
@@ -150,7 +147,7 @@ export default function AlertHistoryPage() {
                     </td>
                     <td className="ds-table__mono">{a.parameter}</td>
                     <td>
-                      <strong>{a.title}</strong>
+                      <strong>{plainTitle(a.title)}</strong>
                       <div className="ds-muted">{a.message}</div>
                     </td>
                     <td>
@@ -178,7 +175,7 @@ export default function AlertHistoryPage() {
         </div>
       )}
 
-      <Pager offset={offset} limit={LIMIT} count={rows.length} onChange={setOffset} />
+      {load.data && <Pager offset={offset} limit={LIMIT} count={rows.length} onChange={setOffset} />}
     </div>
   );
 }

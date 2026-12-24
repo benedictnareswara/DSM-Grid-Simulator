@@ -5,6 +5,7 @@ import type { DSMAlert, GridParameters, GridState, Parameter, Severity, Threshol
 import {
   ALERT_COOLDOWN_TICKS,
   COOLDOWN_TICKS_BY_SEVERITY,
+  NOMINAL_VOLTAGE_V,
   PARAMETER_META,
   RETAIL_MARGIN,
   SEVERITY_ESCALATION,
@@ -97,8 +98,14 @@ export class ControlLogic {
     };
   }
 
+  /** The pipeline stores voltage deviation as a magnitude, so its sign comes from the measured volts. */
+  private signedVoltagePct({ measurements, parameters }: GridState): number {
+    const magnitude = Math.abs(parameters.voltage_deviation_pct);
+    return measurements.voltage < NOMINAL_VOLTAGE_V ? -magnitude : magnitude;
+  }
+
   /** Name what's driving the emergency composite. */
-  private emergencyLead(p: GridParameters): string {
+  private emergencyLead(p: GridParameters, signedVoltagePct: number): string {
     const voltageRatio = Math.abs(p.voltage_deviation_pct) / 5.0;
     const demandRatio = p.peak_load_ratio / Math.max(this.thresholds.peak_load_ratio, 0.01);
 
@@ -106,7 +113,7 @@ export class ControlLogic {
       return "Grid contingency: several conditions are stressed at once, none of them dominant.";
     }
     if (voltageRatio >= demandRatio) {
-      const direction = p.voltage_deviation_pct < 0 ? "under" : "over";
+      const direction = signedVoltagePct < 0 ? "under" : "over";
       return (
         `Grid contingency, led by voltage: running ${direction} nominal ` +
         `by ${pyFixed(Math.abs(p.voltage_deviation_pct), 1)}%.`
@@ -236,6 +243,7 @@ export class ControlLogic {
       }
       case "emergency": {
         const r = reward("emergency");
+        const voltagePct = this.signedVoltagePct(state);
         return this.alert(
           state,
           {
@@ -245,9 +253,9 @@ export class ControlLogic {
             // Lead with the contributor we can name; the composite score alone tells a household
             // nothing they can act on.
             message:
-              `${this.emergencyLead(p)} ` +
+              `${this.emergencyLead(p, voltagePct)} ` +
               `Composite score ${pyFixed(p.emergency_score, 2)} ` +
-              `(voltage ${pySigned(p.voltage_deviation_pct, 1)}%, ` +
+              `(voltage ${pySigned(voltagePct, 1)}%, ` +
               `demand ${pyFixed(p.peak_load_ratio, 1)}× forecast, ` +
               `${pyFixed(p.apparent_power_kva, 2)} kVA).`,
             incentive:

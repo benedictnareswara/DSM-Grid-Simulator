@@ -3,6 +3,7 @@
 // channel is the hard part of doing this on a board that also holds a Wi-Fi connection.
 
 #include <WiFi.h>
+#include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <string.h>
@@ -73,7 +74,12 @@ static volatile bool    heardPending = false;
 static volatile uint8_t heardMac[6]  = {0};
 static volatile char    heardText[sizeof(StatusMessage) + 1] = {0};
 
+// ESP-IDF 5.5 (Arduino core 3.3) replaced the bare MAC with an info struct.
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+static void onEspNowSent(const esp_now_send_info_t* info, esp_now_send_status_t status) {
+#else
 static void onEspNowSent(const uint8_t* mac, esp_now_send_status_t status) {
+#endif
   sendResultOk      = (status == ESP_NOW_SEND_SUCCESS);
   sendResultPending = true;
 }

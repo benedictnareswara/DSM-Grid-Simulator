@@ -17,6 +17,7 @@ import * as gatewayStatus from "@/app/api/esp32/status/route";
 import * as participation from "@/app/api/participation/route";
 import * as reset from "@/app/api/reset/route";
 import * as savingsMine from "@/app/api/savings/mine/route";
+import * as thresholds from "@/app/api/thresholds/route";
 import { DELIVERY_GRACE_MS } from "@/lib/constants";
 import type { DSMAlert } from "@/lib/types";
 import { alerts } from "@/server/db/schema";
@@ -321,6 +322,20 @@ describe("operator requests", () => {
     expect(res.status).toBe(409);
     expect(await outcome(alert.id)).toBe("pushed");
     expect((await call(mine.GET, { token: household.token })).body).toHaveLength(1);
+  });
+
+  it("rejects a composed alert that asks for nothing, or for a slipped digit", async () => {
+    for (const body of [{ target_reduction_w: 0 }, { target_reduction_w: -500 }, { target_reduction_w: 3e9 }, { duration_minutes: 9000 }]) {
+      const res = await call(alertTest.POST, { token: adminToken, body: { parameter: "price", severity: "warning", ...body } });
+      expect(res.status, JSON.stringify(body)).toBe(422);
+    }
+  });
+
+  it("rejects a threshold of zero or below", async () => {
+    for (const value of [0, -1]) {
+      expect((await call(thresholds.POST, { token: adminToken, body: { peak_load_ratio: value } })).status).toBe(422);
+    }
+    expect(rt.simulator.control.thresholds.peak_load_ratio).toBe(1.5);
   });
 });
 

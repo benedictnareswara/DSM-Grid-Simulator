@@ -7,13 +7,18 @@ import { PARAMETERS, SEVERITIES } from "@/server/grid/constants";
 import { shedFromSetpoint, throttleWindowMinutes } from "@/server/grid/incentives";
 import { ApiError, clientIp, json, readBody, requireAdmin, route } from "@/server/http";
 
+// One day, and far above any load this drives: they only catch a slipped digit.
+const MAX_WINDOW_MINUTES = 24 * 60;
+const MAX_REDUCTION_W = 1_000_000;
+
 // The operator picks what kind of alert and how hard; the server builds the rest from the live
 // grid.
 const Body = z.object({
   parameter: z.string(),
   severity: z.string(),
-  duration_minutes: z.number().int().nullish(),
-  target_reduction_w: z.number().nullish(),
+  duration_minutes: z.number().int().max(MAX_WINDOW_MINUTES).nullish(),
+  // Zero or less would be stored as an ask for no energy, which the incentive model then pays as 1 kWh.
+  target_reduction_w: z.number().positive().max(MAX_REDUCTION_W).nullish(),
 });
 
 /** Compose an alert by hand and push it down the ordinary path. */

@@ -1,17 +1,22 @@
-// ============================================================================ DSM gateway —
-// ESP-NOW downlink to the Load Control Unit See espnow_link.h for why this is a cache, and why the
-// channel is the hard part of doing this on a board that also holds a Wi-Fi connection.
+// DSM gateway: ESP-NOW downlink to the Load Control Unit. The hard part is the channel, because this
+// board also holds a Wi-Fi connection.
 
 #include <WiFi.h>
 #include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <math.h>
 #include <string.h>
 #include <stdlib.h>
 
 #include "espnow_link.h"
 #include "config.h"
-#include "dsm_protocol.h"   // PowerCommand / StatusMessage, shared with the LCU
+#include "dsm_protocol.h"
+#include "event_window.h"
+#include "power_level.h"
+#include "setpoint_cache.h"
 
 // ── Peer and radio ──────────────────────────────────────────────────────────
 static uint8_t lcuMac[6] = {LCU_PEER_MAC};
@@ -23,65 +28,47 @@ static uint8_t staChannel = 0;
 // True when the LCU is not on our channel and every command needs a brief excursion.
 static bool hopToSend = false;
 
-// ── The alert_id → setpoint cache ───────────────────────────────────────────
-// A ring, not a map: it only has to survive the gap between an alert being pushed and a household
-// answering it.
-struct CachedThrottle {
-  char     alertId[24];
-  float    watts;
-  uint16_t minutes;
-  bool     dispatched;
-};
+// ── What was asked, and what is running ─────────────────────────────────────
+static SetpointCache<ESPNOW_THROTTLE_CACHE_SIZE> setpoints;
+static UnackedCommand unacked;
 
-static CachedThrottle cache[ESPNOW_THROTTLE_CACHE_SIZE];
-static uint8_t        cacheNext = 0;
+// The LCU's window, timed here too because its "DONE" may never arrive. Only used for logging.
+static EventWindow event;
+static char        eventAlertId[sizeof(Setpoint::alertId)] = {0};
 
-static CachedThrottle* findCached(const char* alertId) {
-  if (!alertId || !alertId[0]) return nullptr;
-  for (uint8_t i = 0; i < ESPNOW_THROTTLE_CACHE_SIZE; i++) {
-    if (cache[i].alertId[0] && strcmp(cache[i].alertId, alertId) == 0) {
-      return &cache[i];
-    }
-  }
-  return nullptr;
-}
-
-// ── The active event window ─────────────────────────────────────────────────
-// The CC tracked this as `waitingForFinish`, set on send and cleared *only* when the LCU replied
-// "DONE".
-static bool          eventActive    = false;
-static unsigned long eventEndsAtMs  = 0;
-static char          eventAlertId[24] = {0};
-
-// Overflow-safe: millis() wraps at ~49 days and a plain `>=` compares wrong across the wrap.
-static bool eventExpired() {
-  return eventActive && (long)(millis() - eventEndsAtMs) >= 0;
+static void beginEvent(Setpoint* slot) {
+  slot->commanded = true;
+  event.start(millis(), slot->durationMs());
+  strcpy(eventAlertId, slot->alertId);
+  unacked.clear();
 }
 
 // ── Callback state ──────────────────────────────────────────────────────────
-// Both ESP-NOW callbacks run on the Wi-Fi task.
-static volatile bool sendResultPending = false;
-static volatile bool sendResultOk      = false;
-static volatile bool statusPending     = false;
-static char          statusText[sizeof(StatusMessage) + 1];
+// Both ESP-NOW callbacks run on the Wi-Fi task, on the other core from loop(). They only push whole
+// frames onto these queues, so loop() never reads one half-written.
+struct HeardFrame {
+  uint8_t mac[6];
+  char    text[sizeof(StatusMessage) + 1];
+};
 
-// Set only while the `bcast` probe is listening, so an unexpected sender's MAC is captured instead
-// of dropped.
+static QueueHandle_t sendResults = nullptr;  // bool: did the LCU's radio ack
+static QueueHandle_t lcuStatus   = nullptr;  // HeardFrame, from the configured LCU
+static QueueHandle_t strangers   = nullptr;  // HeardFrame, from any other MAC
+
 static bool          lcuSeen       = false;
 static unsigned long lcuLastSeenMs = 0;
-
-static volatile bool    heardPending = false;
-static volatile uint8_t heardMac[6]  = {0};
-static volatile char    heardText[sizeof(StatusMessage) + 1] = {0};
 
 // ESP-IDF 5.5 (Arduino core 3.3) replaced the bare MAC with an info struct.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
 static void onEspNowSent(const esp_now_send_info_t* info, esp_now_send_status_t status) {
+  const uint8_t* mac = info->des_addr;
 #else
 static void onEspNowSent(const uint8_t* mac, esp_now_send_status_t status) {
 #endif
-  sendResultOk      = (status == ESP_NOW_SEND_SUCCESS);
-  sendResultPending = true;
+  // Broadcasts always report success; one must not pass for the LCU's ack.
+  if (memcmp(mac, lcuMac, 6) != 0) return;
+  bool ok = (status == ESP_NOW_SEND_SUCCESS);
+  xQueueOverwrite(sendResults, &ok);
 }
 
 // Arduino-ESP32 3.x changed this signature; keep both so a core bump does not silently stop
@@ -92,29 +79,17 @@ static void onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, i
 #else
 static void onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
 #endif
-  // Length-checked, unlike the CC sketch's callback.
   if (len <= 0 || (size_t)len > sizeof(StatusMessage)) return;
 
-  if (memcmp(mac, lcuMac, 6) != 0) {
-    // Not the MAC we are configured for.
-    if (!heardPending) {
-      memcpy((void*)heardMac, mac, 6);
-      memset((void*)heardText, 0, sizeof(heardText));
-      memcpy((void*)heardText, data, len);
-      heardPending = true;
-    }
-    return;
-  }
-
-  memset(statusText, 0, sizeof(statusText));
-  memcpy(statusText, data, len);
-  statusText[len] = '\0';
-  statusPending = true;
+  HeardFrame frame = {};
+  memcpy(frame.mac, mac, 6);
+  memcpy(frame.text, data, len);
+  // No wait: if loop() is behind, the newest frame is dropped rather than stalling the radio.
+  xQueueSend(memcmp(mac, lcuMac, 6) == 0 ? lcuStatus : strangers, &frame, 0);
 }
 
 // ── Radio channel ───────────────────────────────────────────────────────────
-// The promiscuous toggle is what makes set_channel take on an associated STA; it is the same dance
-// the CC-side sketches use.
+// The promiscuous toggle is what makes set_channel take on an associated STA.
 static uint8_t currentChannel() {
   uint8_t ch; wifi_second_chan_t second;
   esp_wifi_get_channel(&ch, &second);
@@ -125,7 +100,7 @@ static uint8_t currentChannel() {
 // them rather than picking one and hoping.
 static uint8_t tryHop(int method, uint8_t channel) {
   switch (method) {
-    case 1:  // promiscuous bracket — the usual recipe, and what the CC used
+    case 1:  // promiscuous bracket — the usual recipe
       esp_wifi_set_promiscuous(true);
       esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE);
       esp_wifi_set_promiscuous(false);
@@ -201,6 +176,12 @@ void espnowBegin() {
   linkUp    = false;
   hopToSend = false;
 
+  if (!sendResults) {
+    sendResults = xQueueCreate(1, sizeof(bool));
+    lcuStatus   = xQueueCreate(4, sizeof(HeardFrame));
+    strangers   = xQueueCreate(1, sizeof(HeardFrame));
+  }
+
   // All zeros means LCU_MAC isn't in .env yet.
   bool macSet = false;
   for (uint8_t i = 0; i < 6; i++) if (lcuMac[i]) macSet = true;
@@ -272,17 +253,19 @@ void espnowBegin() {
   }
 }
 
-// ── Watts → the LCU's percentage ────────────────────────────────────────────
-// The server speaks absolute watts to shed; the LCU reads `powerPercent` as the level to RUN AT, as
-// a percentage of its total capacity.
-static float wattsToRunLevelPercent(float wattsToShed) {
-  float shedPct = (wattsToShed / LCU_TOTAL_CAPACITY_W) * 100.0f;
-  if (shedPct < 0.0f)   shedPct = 0.0f;
-  if (shedPct > 100.0f) shedPct = 100.0f;   // asking for more than the load has
-  return 100.0f - shedPct;                  // ...clamps to 0% = fully off
+// ── Send ────────────────────────────────────────────────────────────────────
+// One frame to the LCU: queue it, then wait briefly for its radio's ack.
+static bool sendFrame(const PowerCommand& cmd) {
+  xQueueReset(sendResults);
+  esp_err_t queued = esp_now_send(lcuMac, (const uint8_t*)&cmd, sizeof(cmd));
+  if (queued != ESP_OK) {
+    Serial.printf("[ESP-NOW] send failed to queue (esp_err %d)\n", queued);
+    return false;
+  }
+  bool ok = false;
+  return xQueueReceive(sendResults, &ok, pdMS_TO_TICKS(ESPNOW_ACK_TIMEOUT_MS)) && ok;
 }
 
-// ── Send ────────────────────────────────────────────────────────────────────
 // Returns true only when the LCU's radio acked the frame.
 static bool sendCommandToLcu(float runLevelPercent, uint32_t durationMs) {
   PowerCommand cmd;
@@ -296,9 +279,8 @@ static bool sendCommandToLcu(float runLevelPercent, uint32_t durationMs) {
     if (!onChannel) {
       Serial.printf("[ESP-NOW] HOP REFUSED: asked for channel %u, radio stayed on %u\n",
                     (unsigned)LCU_CHANNEL, currentChannel());
-      Serial.println("[ESP-NOW] this board cannot leave its AP's channel, so with the LCU");
-      Serial.println("[ESP-NOW] fixed on channel 1 the AP has to move instead — put the");
-      Serial.println("[ESP-NOW] board on a network that is on channel 1. See config.h.");
+      Serial.println("[ESP-NOW] this board cannot leave its AP's channel, so put it on a");
+      Serial.println("[ESP-NOW] network that uses the LCU's channel (LCU_CHANNEL in config.h).");
     }
   }
 
@@ -310,22 +292,7 @@ static bool sendCommandToLcu(float runLevelPercent, uint32_t durationMs) {
       break;
     }
 
-    sendResultPending = false;
-    sendResultOk      = false;
-    esp_err_t queued = esp_now_send(lcuMac, (uint8_t*)&cmd, sizeof(cmd));
-
-    if (queued != ESP_OK) {
-      Serial.printf("[ESP-NOW] send failed to queue (esp_err %d)\n", queued);
-      break;
-    }
-
-    // Bounded wait so the frame and its ack complete before we leave the LCU's channel.
-    unsigned long start = millis();
-    while (!sendResultPending && millis() - start < ESPNOW_ACK_TIMEOUT_MS) {
-      delay(1);
-    }
-    acked = sendResultPending && sendResultOk;
-
+    acked = sendFrame(cmd);
     if (!acked && attempt < ESPNOW_SEND_ATTEMPTS) {
       Serial.printf("[ESP-NOW] no ack on attempt %d/%d — retrying\n",
                     attempt, ESPNOW_SEND_ATTEMPTS);
@@ -347,31 +314,16 @@ static bool sendCommandToLcu(float runLevelPercent, uint32_t durationMs) {
 }
 
 // ── Remember ────────────────────────────────────────────────────────────────
-void espnowRememberAlert(const char* alertId, float targetReductionW,
+bool espnowRememberAlert(const char* alertId, float targetReductionW,
                          int durationMinutes) {
-  if (!alertId || !alertId[0]) return;
-
-  // LOAD-BEARING, and more so than it looks.
-  if (targetReductionW <= 0.0f || durationMinutes <= 0) {
-    Serial.printf("[ESP-NOW] alert %s carries no setpoint — nothing to command\n",
-                  alertId);
-    return;
+  if (!setpoints.remember(alertId, targetReductionW, durationMinutes)) {
+    Serial.printf("[ESP-NOW] alert %s has no usable setpoint (%.0f W for %d min) — not cached\n",
+                  alertId ? alertId : "(null)", targetReductionW, durationMinutes);
+    return false;
   }
-
-  CachedThrottle* slot = findCached(alertId);
-  if (!slot) {
-    slot = &cache[cacheNext];
-    cacheNext = (cacheNext + 1) % ESPNOW_THROTTLE_CACHE_SIZE;
-    slot->dispatched = false;
-  }
-
-  strncpy(slot->alertId, alertId, sizeof(slot->alertId) - 1);
-  slot->alertId[sizeof(slot->alertId) - 1] = '\0';
-  slot->watts   = targetReductionW;
-  slot->minutes = (uint16_t)durationMinutes;
-
   Serial.printf("[ESP-NOW] cached setpoint: %s -> %.0f W for %d min\n",
-                slot->alertId, slot->watts, durationMinutes);
+                alertId, targetReductionW, durationMinutes);
+  return true;
 }
 
 // ── Dispatch ────────────────────────────────────────────────────────────────
@@ -381,7 +333,7 @@ bool espnowDispatchAccepted(const char* alertId, const char* username) {
     return false;
   }
 
-  CachedThrottle* slot = findCached(alertId);
+  Setpoint* slot = setpoints.find(alertId);
   if (!slot) {
     Serial.printf("[ESP-NOW] no cached setpoint for %s — nothing commanded\n",
                   alertId ? alertId : "(null)");
@@ -389,9 +341,7 @@ bool espnowDispatchAccepted(const char* alertId, const char* username) {
   }
 
 #if ESPNOW_ONE_COMMAND_PER_ALERT
-  // One alert fans out to every phone, so several households can accept it — but there is a single
-  // physical load downstream.
-  if (slot->dispatched) {
+  if (slot->commanded) {
     Serial.printf("[ESP-NOW] %s already commanded — %s's accept not re-sent\n",
                   slot->alertId, username && username[0] ? username : "a household");
     return false;
@@ -399,14 +349,14 @@ bool espnowDispatchAccepted(const char* alertId, const char* username) {
 #endif
 
   // A newer ask wins an in-flight event rather than being refused.
-  if (eventActive && !eventExpired() && strcmp(eventAlertId, slot->alertId) != 0) {
+  uint32_t remainingMs = event.remainingMs(millis());
+  if (remainingMs > 0 && strcmp(eventAlertId, slot->alertId) != 0) {
     Serial.printf("[ESP-NOW] %s supersedes in-flight event %s (%lu ms remaining)\n",
-                  slot->alertId, eventAlertId,
-                  (unsigned long)(eventEndsAtMs - millis()));
+                  slot->alertId, eventAlertId, (unsigned long)remainingMs);
   }
 
-  float    runLevel   = wattsToRunLevelPercent(slot->watts);
-  uint32_t durationMs = (uint32_t)slot->minutes * 60000UL;
+  float    runLevel   = runLevelPercent(slot->watts, LCU_TOTAL_CAPACITY_W);
+  uint32_t durationMs = slot->durationMs();
 
   Serial.printf("[ESP-NOW] -> LCU  %s accepted by %s: run level %.1f%% "
                 "(shed %.0f W of %.0f W) for %lu ms\n",
@@ -415,17 +365,13 @@ bool espnowDispatchAccepted(const char* alertId, const char* username) {
                 (unsigned long)durationMs);
 
   if (!sendCommandToLcu(runLevel, durationMs)) {
-    // Deliberately leaves `dispatched` clear.
+    // Left uncommanded, unless the LCU's own "GOT" shows that only the ack was lost.
+    unacked.set(slot->alertId, millis());
     Serial.println("[ESP-NOW] LCU did NOT ack — not marked commanded, a later accept will retry");
     return false;
   }
 
-  slot->dispatched = true;
-  eventActive      = true;
-  eventEndsAtMs    = millis() + durationMs;
-  strncpy(eventAlertId, slot->alertId, sizeof(eventAlertId) - 1);
-  eventAlertId[sizeof(eventAlertId) - 1] = '\0';
-
+  beginEvent(slot);
   Serial.println("[ESP-NOW] LCU acked the command frame");
   return true;
 }
@@ -435,27 +381,17 @@ bool espnowDispatchAccepted(const char* alertId, const char* username) {
 // involving the server, the dashboards or a household.
 static void sweepForLcu() {
   Serial.println("[ESP-NOW] sweeping channels 1-13 for the LCU...");
-  Serial.println("[ESP-NOW] probe = run level 100% for 1 ms (a no-op for the load)");
+  Serial.println("[ESP-NOW] probe = run level 100% for 1 ms. It is a real command: the LCU");
+  Serial.println("[ESP-NOW] drops any event it is running, then goes to 0%.");
 
-  PowerCommand probe;
-  probe.powerPercent = 100.0f;
-  probe.duration_ms  = 1;
+  const PowerCommand probe = {100.0f, 1};
+  unacked.clear();   // the probe's "GOT" must not be taken for an earlier command's
 
   uint8_t found = 0;
   for (uint8_t ch = 1; ch <= 13; ch++) {
     uint8_t landed = setRadioChannel(ch);
 
-    sendResultPending = false;
-    sendResultOk      = false;
-    esp_err_t queued = esp_now_send(lcuMac, (uint8_t*)&probe, sizeof(probe));
-
-    bool acked = false;
-    if (queued == ESP_OK) {
-      unsigned long start = millis();
-      while (!sendResultPending && millis() - start < ESPNOW_ACK_TIMEOUT_MS) delay(1);
-      acked = sendResultPending && sendResultOk;
-    }
-
+    bool acked = sendFrame(probe);
     Serial.printf("  ch %2u -> radio on %2u : %s\n", ch, landed,
                   acked ? "ACK  <<< the LCU is here" : "no ack");
     if (acked && !found) found = ch;
@@ -484,6 +420,7 @@ static void broadcastProbe() {
   Serial.println("[ESP-NOW] whether it landed — the LCU printing NEW COMMAND RECEIVED is");
   Serial.println("[ESP-NOW] the only evidence, and it would mean the channel is fine and");
   Serial.println("[ESP-NOW] LCU_MAC in .env is the thing that is wrong.");
+  Serial.println("[ESP-NOW] The probe is a real command: an event the LCU is running ends.");
 
   if (hopToSend && !hopUntil(LCU_CHANNEL)) {
     Serial.println("[ESP-NOW] could not reach the LCU's channel — nothing sent");
@@ -491,30 +428,28 @@ static void broadcastProbe() {
     return;
   }
 
-  PowerCommand probe;
-  probe.powerPercent = 100.0f;   // full power for 1 ms: the load's normal state
-  probe.duration_ms  = 1;
-
-  heardPending = false;
+  const PowerCommand probe = {100.0f, 1};
+  unacked.clear();
+  xQueueReset(strangers);
 
   for (int i = 0; i < 5; i++) {
-    esp_now_send(bcastMac, (uint8_t*)&probe, sizeof(probe));
+    esp_now_send(bcastMac, (const uint8_t*)&probe, sizeof(probe));
     delay(5);
   }
 
   // Stay put long enough for the LCU's own reply to come back.
   Serial.println("[ESP-NOW] listening 800 ms for a reply...");
-  unsigned long until = millis() + 800;
-  while (millis() < until && !heardPending) delay(5);
+  HeardFrame heard;
+  bool replied = xQueuePeek(strangers, &heard, pdMS_TO_TICKS(800));
 
   if (hopToSend) setRadioChannel(staChannel);
 
   Serial.println("[ESP-NOW] 5 broadcast probes sent on channel " STRINGIFY(LCU_CHANNEL) ".");
 
-  if (heardPending) {
+  if (replied) {
     Serial.printf("[ESP-NOW] REPLY from %02X:%02X:%02X:%02X:%02X:%02X — that is the LCU's\n",
-                  heardMac[0], heardMac[1], heardMac[2],
-                  heardMac[3], heardMac[4], heardMac[5]);
+                  heard.mac[0], heard.mac[1], heard.mac[2],
+                  heard.mac[3], heard.mac[4], heard.mac[5]);
     Serial.println("[ESP-NOW] real MAC. Put it in LCU_MAC in .env and re-flash this board.");
   } else {
     Serial.println("[ESP-NOW] no reply heard. That is NOT proof the probe missed: the LCU");
@@ -545,14 +480,11 @@ static void handleTestLine(const char* line) {
 
   float watts   = atof(line);
   int   minutes = atoi(comma + 1);
-  if (watts <= 0.0f || minutes <= 0) {
-    Serial.println("[ESP-NOW] both values must be positive");
+  if (!espnowRememberAlert(ESPNOW_TEST_ALERT_ID, watts, minutes)) {
+    Serial.println("[ESP-NOW] both values must be positive, and minutes at most 65535");
     return;
   }
-
-  espnowRememberAlert(ESPNOW_TEST_ALERT_ID, watts, minutes);
-  CachedThrottle* slot = findCached(ESPNOW_TEST_ALERT_ID);
-  if (slot) slot->dispatched = false;   // so the console can be used repeatedly
+  setpoints.find(ESPNOW_TEST_ALERT_ID)->commanded = false;   // so the console can be used repeatedly
   espnowDispatchAccepted(ESPNOW_TEST_ALERT_ID, "serial console");
 }
 
@@ -574,41 +506,45 @@ static void serialConsole() {
 }
 
 // ── Drain ───────────────────────────────────────────────────────────────────
+static void handleLcuStatus(const char* text) {
+  lcuLastSeenMs = millis();
+  if (!lcuSeen) {
+    lcuSeen = true;
+    Serial.printf("[ESP-NOW] LCU is alive on channel %u\n", currentChannel());
+  }
+
+  // The heartbeat arrives every 2 s forever, so it isn't worth a line.
+  if (strcmp(text, "LCU-ALIVE") == 0) return;
+  Serial.printf("[ESP-NOW] <- LCU status: %s\n", text);
+
+  if (strcmp(text, "GOT") == 0) {
+    Setpoint* slot = setpoints.find(unacked.matchGot(millis(), ESPNOW_GOT_TIMEOUT_MS));
+    if (slot) {
+      Serial.printf("[ESP-NOW] only the ack was lost: %s is running\n", slot->alertId);
+      beginEvent(slot);
+    }
+  } else if (strcmp(text, "DONE") == 0 && event.active()) {
+    Serial.printf("[ESP-NOW] event %s reported complete by the LCU\n", eventAlertId);
+    event.stop();
+  }
+}
+
 void espnowLoop() {
   serialConsole();
 
+  HeardFrame heard;
+
   // Anything heard from a MAC that is not the configured LCU.
-  if (heardPending) {
-    heardPending = false;
+  if (xQueueReceive(strangers, &heard, 0)) {
     Serial.printf("[ESP-NOW] heard %02X:%02X:%02X:%02X:%02X:%02X on channel %u: \"%s\"\n",
-                  heardMac[0], heardMac[1], heardMac[2],
-                  heardMac[3], heardMac[4], heardMac[5],
-                  currentChannel(), (const char*)heardText);
+                  heard.mac[0], heard.mac[1], heard.mac[2],
+                  heard.mac[3], heard.mac[4], heard.mac[5],
+                  currentChannel(), heard.text);
     Serial.println("[ESP-NOW] ^ same channel confirmed. If that MAC is the LCU, put it in");
     Serial.println("[ESP-NOW]   LCU_MAC in .env — the configured one is wrong.");
   }
 
-  // A status frame from the LCU, if one reaches us at all.
-  if (statusPending) {
-    statusPending = false;
-
-    // The heartbeat arrives every 2 s forever.
-    if (strcmp(statusText, "LCU-ALIVE") == 0) {
-      if (!lcuSeen) {
-        lcuSeen = true;
-        Serial.printf("[ESP-NOW] LCU is alive on channel %u\n", currentChannel());
-      }
-      lcuLastSeenMs = millis();
-      return;
-    }
-
-    Serial.printf("[ESP-NOW] <- LCU status: %s\n", statusText);
-
-    if (strcmp(statusText, "DONE") == 0 && eventActive) {
-      Serial.printf("[ESP-NOW] event %s reported complete by the LCU\n", eventAlertId);
-      eventActive = false;
-    }
-  }
+  while (xQueueReceive(lcuStatus, &heard, 0)) handleLcuStatus(heard.text);
 
   // Three missed beats.
   if (lcuSeen && millis() - lcuLastSeenMs > 6000) {
@@ -616,8 +552,8 @@ void espnowLoop() {
     Serial.println("[ESP-NOW] LCU went quiet — no heartbeat for 6 s");
   }
 
-  if (eventExpired()) {
-    eventActive = false;
+  if (event.expired(millis())) {
+    event.stop();
     Serial.printf("[ESP-NOW] event %s window elapsed — LCU idle\n", eventAlertId);
   }
 }

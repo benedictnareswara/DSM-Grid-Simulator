@@ -1,12 +1,12 @@
-// ============================================================================ The ESP-NOW wire
-// contract between the gateway and the LCU.
+// The ESP-NOW wire contract between the gateway and the LCU. The two message types are told apart
+// by size only.
 
 #ifndef DSM_PROTOCOL_H
 #define DSM_PROTOCOL_H
 
 #include <stdint.h>
 
-// Gateway → LCU.
+// Gateway → LCU. `powerPercent` is the level to RUN AT, as a percentage of rated power.
 typedef struct {
   float    powerPercent;
   uint32_t duration_ms;

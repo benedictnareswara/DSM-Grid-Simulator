@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "data:full": "tsx scripts/fetch-dataset.ts",
+    "backtest": "tsx scripts/backtest.ts",
     "flash:gateway": "tsx scripts/pio.ts run -e gateway -t upload",
     "flash:lcu": "tsx scripts/pio.ts run -e lcu -t upload",
     "monitor:gateway": "tsx scripts/pio.ts device monitor -e gateway",

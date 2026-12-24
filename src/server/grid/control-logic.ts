@@ -323,7 +323,7 @@ export class ControlLogic {
 
   // ── Cooldown and prioritisation ────────────────────────────────────────────
 
-  private isOnCooldown(parameter: string, tick: number): boolean {
+  isOnCooldown(parameter: string, tick: number): boolean {
     return tick < (this.cooldownUntil.get(parameter) ?? -1);
   }
 

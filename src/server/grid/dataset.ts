@@ -95,6 +95,7 @@ export async function loadDataset(file: string): Promise<Dataset> {
   let index: number[] = [];
   let timeIndex = -1;
   let n = 0;
+  let lineNumber = 0;
 
   const grow = () => {
     capacity *= 2;
@@ -109,6 +110,7 @@ export async function loadDataset(file: string): Promise<Dataset> {
   };
 
   for await (const line of lines) {
+    lineNumber++;
     if (!line) continue;
     const fields = line.split(",");
     if (timeIndex < 0) {
@@ -122,12 +124,23 @@ export async function loadDataset(file: string): Promise<Dataset> {
     }
     if (n === capacity) grow();
     times[n] = parseNaive(fields[timeIndex]);
+    if (Number.isNaN(times[n])) {
+      throw new Error(`Dataset ${file} line ${lineNumber}: bad datetime "${fields[timeIndex]}"`);
+    }
     for (let k = 0; k < VALUE_COLUMNS.length; k++) {
+      const text = fields[index[k]];
+      const value = Number(text);
+      // Number("") is 0, which would replay a missing reading as a real 0 V or 0 kW.
+      if (!text || !Number.isFinite(value)) {
+        throw new Error(`Dataset ${file} line ${lineNumber}: ${VALUE_COLUMNS[k]} is not a number: "${text ?? ""}"`);
+      }
       // Float32Array assignment rounds to float32, as pandas' dtype=float32 did.
-      cols[VALUE_COLUMNS[k]][n] = Number(fields[index[k]]);
+      cols[VALUE_COLUMNS[k]][n] = value;
     }
     n++;
   }
+
+  if (n === 0) throw new Error(`Dataset ${file} has no rows`);
 
   // Trim to size so the unused tail isn't held for the life of the process.
   times = times.slice(0, n);

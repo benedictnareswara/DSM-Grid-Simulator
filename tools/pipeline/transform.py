@@ -53,6 +53,7 @@ from config import (
     SOLAR_CAPACITY_FRACTION,
     SOLAR_SUNRISE_HOUR,
     SOLAR_SUNSET_HOUR,
+    TOU_SCHEDULE,
     # P5: Emergency
     VOLTAGE_DEVIATION_THRESHOLD_PCT,
     VOLTAGE_NOMINAL_TARGET,
@@ -109,12 +110,14 @@ def load_and_clean(path: str) -> pd.DataFrame:
     # Drop original Date/Time columns (we have datetime now)
     df = df.drop(columns=["Date", "Time"])
 
-    # Forward-fill then back-fill missing values (small gaps only)
+    # Hold the nearest reading for up to 10 minutes into a gap from each side, so gaps of 20
+    # minutes or less are filled. The middle of a longer gap is dropped below, which leaves a
+    # jump in the timestamps.
     numeric_cols = df.select_dtypes(include=[np.number]).columns
     df[numeric_cols] = df[numeric_cols].ffill(limit=10)
     df[numeric_cols] = df[numeric_cols].bfill(limit=10)
 
-    # Drop any remaining rows with NaN (very few, if any)
+    # Drop what is still missing (25,597 rows of the UCI file)
     before = len(df)
     df = df.dropna(subset=numeric_cols).reset_index(drop=True)
     after = len(df)
@@ -153,7 +156,7 @@ def derive_peak_load_forecast(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def derive_frequency_deviation(df: pd.DataFrame) -> pd.DataFrame:
-    """Parameter 2: System Frequency Deviation via swing equation proxy."""
+    """Parameter 2: System Frequency Deviation, a noisy proxy proportional to the load step."""
     print("[4/8] Deriving frequency deviation...")
 
     # Rate of change of active power (kW/min)
@@ -301,13 +304,9 @@ def derive_electricity_price(df: pd.DataFrame) -> pd.DataFrame:
     # Time-of-Use base price
     tou_price = np.full(len(df), PRICE_SHOULDER_IDR, dtype=float)
 
-    # Off-peak: 23:00–06:00
-    off_peak_mask = (hours >= 23) | (hours < 6)
-    tou_price[off_peak_mask] = PRICE_OFF_PEAK_IDR
-
-    # Peak: 09:00–21:00
-    peak_mask = (hours >= 9) & (hours < 21)
-    tou_price[peak_mask] = PRICE_PEAK_IDR
+    for period, price in (("off_peak", PRICE_OFF_PEAK_IDR), ("peak", PRICE_PEAK_IDR)):
+        for start, end in TOU_SCHEDULE[period]:
+            tou_price[(hours >= start) & (hours < end)] = price
 
     df["tou_base_price_idr"] = tou_price
 

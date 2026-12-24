@@ -23,7 +23,6 @@ NEIGHBORHOOD_SCALE_FACTOR = 150    # Number of homes in the neighborhood
 # =============================================================================
 EMA_SPAN_MINUTES = 60             # EMA lookback window (minutes)
 PEAK_LOAD_THRESHOLD_RATIO = 1.5   # Trigger when actual/forecast > this ratio
-PEAK_LOAD_PERCENTILE = 90         # Historical percentile for peak reference
 
 # =============================================================================
 # Parameter 2: System Frequency Deviation
@@ -38,7 +37,6 @@ FREQ_DEVIATION_THRESHOLD_HZ = 0.2 # Trigger when |Δf| > this value
 # System capacity = peak × this factor (5% headroom → triggers near peaks)
 CAPACITY_HEADROOM_FACTOR = 1.05
 RESERVE_MARGIN_CRITICAL_PCT = 10  # Trigger when reserve < this %
-RESERVE_MARGIN_WARNING_PCT = 15   # Warning level
 
 # =============================================================================
 # Parameter 4: Renewable Energy Forecast
@@ -73,10 +71,10 @@ EMERGENCY_SCORE_THRESHOLD = 0.6         # Trigger when composite > this
 # =============================================================================
 # Parameter 6: Wholesale/Retail Electricity Price (IDR)
 # =============================================================================
-# PLN-inspired Time-of-Use base prices (IDR/kWh)
-PRICE_OFF_PEAK_IDR = 900           # 23:00 – 06:00
-PRICE_SHOULDER_IDR = 1200          # 06:00 – 09:00, 21:00 – 23:00
-PRICE_PEAK_IDR = 1500              # 09:00 – 21:00
+# PLN-inspired Time-of-Use base prices (IDR/kWh). The hours are in TOU_SCHEDULE.
+PRICE_OFF_PEAK_IDR = 900
+PRICE_SHOULDER_IDR = 1200
+PRICE_PEAK_IDR = 1500
 
 # Dynamic price adjustment coefficients
 PRICE_RESERVE_ALPHA = 0.5          # Sensitivity to reserve margin
@@ -92,8 +90,8 @@ RETAIL_MARGIN_FACTOR = 1.35        # Retail = wholesale × this
 # =============================================================================
 # Time-of-Use hour definitions
 # =============================================================================
+# [start, end) hours. Every hour not listed is shoulder: 06:00–09:00 and 21:00–23:00.
 TOU_SCHEDULE = {
     "off_peak": [(23, 24), (0, 6)],       # 23:00–06:00
-    "shoulder": [(6, 9), (21, 23)],         # 06:00–09:00, 21:00–23:00
-    "peak":     [(9, 21)],                  # 09:00–21:00
+    "peak":     [(9, 21)],                # 09:00–21:00
 }

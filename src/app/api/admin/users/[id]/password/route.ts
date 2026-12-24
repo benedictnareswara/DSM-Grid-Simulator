@@ -2,12 +2,12 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { loadTarget, type IdParams } from "@/server/admin";
 import { recordAudit } from "@/server/audit";
-import { hashPassword } from "@/server/auth/password";
+import { hashPassword, NewPassword } from "@/server/auth/password";
 import { revokeAllForUser } from "@/server/auth/tokens";
 import { AUDIT, users } from "@/server/db/schema";
 import { clientIp, json, readBody, requireAdmin, route } from "@/server/http";
 
-const Body = z.object({ password: z.string().min(8).max(72) });
+const Body = z.object({ password: NewPassword });
 
 /** Set a household's password. */
 export const POST = route<IdParams>(async (req, { rt, params }) => {

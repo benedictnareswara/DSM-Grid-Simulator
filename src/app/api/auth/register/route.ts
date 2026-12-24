@@ -1,6 +1,6 @@
 import { eq, or } from "drizzle-orm";
 import { z } from "zod";
-import { hashPassword } from "@/server/auth/password";
+import { hashPassword, NewPassword } from "@/server/auth/password";
 import { recordAudit } from "@/server/audit";
 import { AUDIT, ROLE_CONSUMER, STATUS_PENDING, users } from "@/server/db/schema";
 import { ApiError, clientIp, json, readBody, route, throttleCheck, throttleRecord } from "@/server/http";
@@ -10,9 +10,9 @@ const USERNAME_RE = /^[a-z0-9._-]+$/;
 
 // No `role` field on purpose: registration always makes a pending household.
 const Body = z.object({
-  username: z.string().min(3).max(64),
+  username: z.string().trim().min(3).max(64),
   email: z.email(),
-  password: z.string().min(8).max(72),
+  password: NewPassword,
 });
 
 /** Create a pending household account. Returns no tokens: an operator has to approve it first. */

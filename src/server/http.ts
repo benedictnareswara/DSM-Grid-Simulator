@@ -41,11 +41,33 @@ export function clientIp(req: Request): string | null {
   return req.headers.get("x-dsm-client-ip");
 }
 
+// The largest body any route takes is one alert, about 1 KB.
+const MAX_BODY_BYTES = 64 * 1024;
+
+/** Read the body with a ceiling: these routes include login, which anyone on the network can call. */
+async function readText(req: Request): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = req.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new ApiError(413, "body_too_large", "Request body is too large.");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /** Parse and validate a JSON body, returning 422 with a readable message on failure. */
 export async function readBody<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T>> {
+  const text = await readText(req);
   let raw: unknown;
   try {
-    raw = await req.json();
+    raw = JSON.parse(text);
   } catch {
     throw new ApiError(422, "invalid_request", "Request body must be JSON.");
   }
@@ -114,6 +136,8 @@ export async function requireConsumer(req: Request, rt: Runtime): Promise<UserRo
 
 export const AUTH_ATTEMPT_LIMIT = 5;
 export const AUTH_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+// Every made-up username adds a key, and every check walks them all, so the table needs a ceiling.
+export const AUTH_ATTEMPT_MAX_KEYS = 10_000;
 
 const attemptKey = (req: Request, identifier: string) => `${clientIp(req) ?? "unknown"}:${identifier.toLowerCase()}`;
 
@@ -128,13 +152,20 @@ export function throttleCheck(rt: Runtime, req: Request, identifier: string): vo
   if (hits.length >= AUTH_ATTEMPT_LIMIT) {
     throw new ApiError(429, "too_many_attempts", "Too many attempts. Wait a few minutes and try again.");
   }
-  rt.authAttempts.set(key, hits);
+  if (hits.length) rt.authAttempts.set(key, hits);
 }
 
-/** Only failures count against the limit. */
+/**
+ * Count an attempt. Login records it before checking the password and clears it on success, so a
+ * burst of parallel guesses can't all slip past the check while the first is still hashing.
+ */
 export function throttleRecord(rt: Runtime, req: Request, identifier: string): void {
   const key = attemptKey(req, identifier);
-  rt.authAttempts.set(key, [...(rt.authAttempts.get(key) ?? []), Date.now()]);
+  const hits = [...(rt.authAttempts.get(key) ?? []), Date.now()];
+  // Re-inserted at the end, so the ceiling drops whichever key has been quiet longest.
+  rt.authAttempts.delete(key);
+  rt.authAttempts.set(key, hits);
+  if (rt.authAttempts.size > AUTH_ATTEMPT_MAX_KEYS) rt.authAttempts.delete(rt.authAttempts.keys().next().value!);
 }
 
 export function throttleClear(rt: Runtime, req: Request, identifier: string): void {

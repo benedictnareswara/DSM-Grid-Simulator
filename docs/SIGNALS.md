@@ -65,26 +65,30 @@ so the share cannot reach 15% at night. The gate is over for 100% of those minut
 
 **P5 carries a constant voltage offset.** The raw voltage averages 240.8 V, not 230 V, and scaling
 keeps the ratio, so the mean lands 4.7% above 220 V. The voltage term alone averages 0.30 of the
-0.35 it can reach, and a large load step then does the rest. If the deviation were measured from
-the data's own mean, the gate would be over for 0.49% of minutes instead of 3.08%: about five in
-six emergency minutes come from the offset. The dataset also stores the deviation without a sign.
-The server takes the direction from the voltage itself. It is below 220 V only 0.25% of the time.
+0.35 it can reach, and a large load step then does the rest. If the deviation were measured from the
+data's own mean (still as a share of 220 V), the gate would be over for 0.49% of minutes instead of
+3.08%: about five in six emergency minutes come from the offset. The dataset also stores the
+deviation without a sign. The server takes the direction from the voltage itself. It is below 220 V
+only 0.25% of the time.
 
 **P6 mostly repeats P5.** The ×3 spike applies when P3 or P5 is over its gate *in the pipeline*, so
 92% of P6's minutes (63,125 of 68,984) are P3 or P5 minutes. Moving those thresholds on the
-dashboard doesn't change the prices already in the file. Because price is always the lowest
-priority, 3,240 of its crossings cleared before it could alert ("lost to outranking").
+dashboard doesn't change the prices already in the file. Because price never rises above a warning
+and ranks last among equals, 3,240 of its crossings cleared before it could alert ("lost to
+outranking").
 
 ## Compared with the Indonesian codes
 
 - [Grid Code 2020](https://jdih.esdm.go.id/storage/document/PM%20ESDM%20No%2020%20Tahun%202020.pdf),
   CC 3.1: nominal 50 Hz, and generators must run continuously from 49 to 51 Hz. The simulated
-  frequency is clipped to exactly that range, so what P2 calls an emergency (0.5 Hz off) is still
-  inside it. The 0.2 Hz gate is a demo choice, not a limit from that clause.
-- [Distribution Code 2009](https://jdih.esdm.go.id/storage/document/permen-esdm-04-2009.pdf),
-  CC 3.0: service voltage within +5% and −10% of nominal. P5 treats 5% either way as full scale, so
-  it is stricter than the code on low voltage. The rescaled data is above +5% for 42.9% of minutes
-  and never below −10%. Whether a later distribution code changes this was not checked.
+  frequency is clipped to exactly that range, so no simulated reading ever leaves it. The 0.2 Hz
+  gate is a demo choice, not a limit from that clause.
+- [Distribution Code 2009](https://jdih.esdm.go.id/storage/document/permen-esdm-04-2009.pdf), CC
+  3.0: normal frequency is 49.5 to 50.5 Hz, so P2's emergency level (more than 0.5 Hz off) starts
+  where that range ends. Voltage at connection points stays within +5% and −10% of nominal. P5
+  treats 5% either way as full scale, so it is stricter than the code on low voltage. The rescaled
+  data is above +5% for 42.9% of minutes and never below −10%. Whether a later distribution code
+  changes this was not checked.
 
 No reserve requirement was compared, because that section was not read.
 
@@ -116,9 +120,9 @@ on a copy of the control logic:
 | Emergency breaks through, cooldown restarts at 60 minutes | 30.7 | 33.0 |
 | Any higher severity breaks through, later end kept | 31.5 | 33.5 |
 
-The second row costs about 4.4 alerts a day and leaves no emergency hidden behind a milder alert.
-It should be a setting that is off by default, because `tests/parity` freezes the behaviour of the
-original Python engine.
+On the full set the second row costs about 4.4 more alerts a day and leaves no emergency hidden
+behind a milder alert. It should be a setting that is off by default, because `tests/parity` freezes
+the behaviour of the original Python engine.
 
 ## What to change first
 

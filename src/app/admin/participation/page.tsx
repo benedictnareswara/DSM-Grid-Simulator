@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   apiGetParticipation,
@@ -36,23 +36,31 @@ const creditOf = (r: ParticipationEntry) => r.credit_idr ?? 0;
 export default function ParticipationPage() {
   const [offset, setOffset] = useState(0);
   const [household, setHousehold] = useState("");
+  // What is searched for, which trails the typing so that a name is one request, not one per letter.
+  const [search, setSearch] = useState("");
   const [answer, setAnswer] = useState("");
   const [severity, setSeverity] = useState("");
   const [parameter, setParameter] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const { historyNonce } = useAdminSocket();
 
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(household.trim()), 250);
+    return () => clearTimeout(t);
+  }, [household]);
+
   // Programme-wide and unfiltered: /api/savings takes no filter parameters.
   const savingsLoad = useFetched("savings", historyNonce, apiGetSavings);
   const savings = savingsLoad.data;
 
   const load = useFetched(
-    JSON.stringify({ offset, answer, severity, parameter }),
+    JSON.stringify({ offset, search, answer, severity, parameter }),
     historyNonce,
     async () => {
       const filters = {
         // `accepted` has to be undefined rather than "" for "either", because `false` is a
         // meaningful value the query serialiser must not drop.
+        household: search,
         accepted: answer === "" ? undefined : answer === "true",
         severity,
         parameter,
@@ -69,20 +77,14 @@ export default function ParticipationPage() {
   // "—" until there is something to count: a zero would be a claim.
   const figure = (value: string) => (load.data ? value : "—");
 
-  // Household stays a client-side filter: the page is already bounded to LIMIT rows and a round
-  // trip per keystroke would be slower than filtering what is on screen.
-  const shown = household
-    ? rows.filter((r) => r.username.toLowerCase().includes(household.toLowerCase()))
-    : rows;
-
-  const accepted = shown.filter((r) => r.accepted).length;
-  const credit = shown.reduce((sum, r) => sum + creditOf(r), 0);
-  const savedKwh = shown.reduce(
+  const accepted = rows.filter((r) => r.accepted).length;
+  const credit = rows.reduce((sum, r) => sum + creditOf(r), 0);
+  const savedKwh = rows.reduce(
     (sum, r) => sum + (r.accepted ? r.expected_shed_kwh ?? 0 : 0),
     0
   );
-  const households = new Set(shown.map((r) => r.username)).size;
-  const latencies = shown
+  const households = new Set(rows.map((r) => r.username)).size;
+  const latencies = rows
     .map((r) => r.latency_seconds)
     .filter((v): v is number => v !== null && v !== undefined);
   const median =
@@ -148,12 +150,12 @@ export default function ParticipationPage() {
         <Metric
           label="Matching"
           value={total === undefined ? "—" : total.toLocaleString()}
-          sub={load.data ? `${shown.length} on this page` : undefined}
+          sub={load.data ? `${rows.length} on this page` : undefined}
         />
         <Metric
           label="Accepted"
           value={figure(accepted.toLocaleString())}
-          sub={load.data ? `${shown.length - accepted} declined` : undefined}
+          sub={load.data ? `${rows.length - accepted} declined` : undefined}
         />
         <Metric
           label="Households"
@@ -201,7 +203,7 @@ export default function ParticipationPage() {
 
       {load.loading ? (
         <div className="ds-skeleton ds-skeleton--table" role="status" aria-label="Loading answers" />
-      ) : load.data === null ? null : shown.length === 0 ? (
+      ) : load.data === null ? null : rows.length === 0 ? (
         <div className="ds-card">
           <div className="ds-empty">
             <strong>No responses</strong>
@@ -231,7 +233,7 @@ export default function ParticipationPage() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((r) => {
+              {rows.map((r) => {
                 const open = expanded === r.id;
                 return (
                   <Row

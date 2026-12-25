@@ -481,6 +481,8 @@ export interface ParticipationQuery {
   limit?: number;
   offset?: number;
   user_id?: string;
+  /** Any part of a username. */
+  household?: string;
   /** Answer filter. Left undefined for "either" — `false` is a real value here. */
   accepted?: boolean;
   severity?: string;

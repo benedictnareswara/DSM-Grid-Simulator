@@ -75,7 +75,13 @@ export function GridCharts({
   const t = thresholds ?? DEFAULT_THRESHOLDS;
 
   const axisTick = { fill: c.muted, fontSize: 11 };
-  const legendStyle = { fontSize: 11, color: c.muted };
+  const legend = {
+    wrapperStyle: { fontSize: 11 },
+    iconType: "plainline" as const,
+    iconSize: 14,
+    // The names in text colour: Recharts would set them in the line's, which is too light to read.
+    formatter: (name: string) => <span style={{ color: c.muted }}>{name}</span>,
+  };
 
   const chartData = history.map((s: GridState, i: number) => ({
     idx: i,
@@ -170,7 +176,7 @@ export function GridCharts({
               label={{ value: "%", position: "top", offset: 12, fill: c.muted, fontSize: 10 }}
             />
             <Tooltip wrapperClassName="ds-tooltip" cursor={{ stroke: c.muted, strokeWidth: 1 }} />
-            <Legend wrapperStyle={legendStyle} iconType="plainline" iconSize={14} />
+            <Legend {...legend} />
             {/* Where "not enough clean energy" begins, on the axis it belongs to. */}
             <ReferenceLine
               yAxisId="pct"
@@ -236,7 +242,7 @@ export function GridCharts({
               label={{ value: "Rp", position: "top", offset: 12, fill: c.muted, fontSize: 10 }}
             />
             <Tooltip wrapperClassName="ds-tooltip" cursor={{ stroke: c.muted, strokeWidth: 1 }} />
-            <Legend wrapperStyle={legendStyle} iconType="plainline" iconSize={14} />
+            <Legend {...legend} />
             {/* Both sides of the band. */}
             <ReferenceLine
               yAxisId="freq"

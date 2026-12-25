@@ -372,6 +372,8 @@ export default function AdminDashboard() {
             max={2000}
             step={50}
             aria-label="Tick interval"
+            // The slider runs the other way from the interval, so its own number would mislead.
+            aria-valuetext={`${speed} ms`}
             value={2050 - speed}
             onChange={(e) => changeSpeed(2050 - Number(e.target.value))}
           />

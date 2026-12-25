@@ -391,7 +391,7 @@ export default function AdminDashboard() {
           disabled={busy}
           title={
             autopushEnabled
-              ? "Critical and emergency alerts are relayed to the ESP32 automatically. Warnings still need a manual Push."
+              ? "Critical and emergency alerts are relayed to the gateway automatically. Warnings still need a manual Push."
               : "Every alert waits for a manual Push. Turn on to auto-relay critical and emergency alerts."
           }
         >

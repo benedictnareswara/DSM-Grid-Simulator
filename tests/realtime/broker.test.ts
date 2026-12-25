@@ -4,7 +4,7 @@
  */
 
 import { eq } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ignore from "@/app/api/alert/[id]/ignore/route";
 import * as respond from "@/app/api/alert/[id]/respond/route";
 import * as push from "@/app/api/alert/push/route";
@@ -393,6 +393,26 @@ describe("real and simulated gateways", () => {
     expect(await status()).toEqual({ connected: true, simulated: true });
     await deliver();
     expect(await lastPush()).toMatchObject({ esp32_connected: true, simulated_gateway: true });
+  });
+
+  it("names a simulated gateway in the record of an autopush too", async () => {
+    await gateway({ simulated: true });
+    const alert = rt.simulator.control.compose(rt.simulator.currentGridState()!, "emergency", "emergency");
+    vi.spyOn(rt.simulator.control, "evaluate").mockReturnValueOnce([alert]);
+    rt.simulator.setAutopush(true);
+    rt.simulator.step();
+    rt.simulator.setAutopush(false);
+    const [entry] = (await call(audit.GET, { token: adminToken, path: `/?target_id=${alert.id}` })).body;
+    expect(entry).toMatchObject({ action: "alert.push", actor_user_id: null, actor_label: "system" });
+    expect(entry.detail).toMatchObject({ esp32_connected: true, simulated_gateway: true, auto: true });
+  });
+
+  it("does not tell the caller that a board took it", async () => {
+    await gateway({ simulated: true });
+    const alert = await deliver();
+    for (const res of [await call(push.POST, { token: adminToken, body: alert }), await answer(alert.id)]) {
+      expect(res.body).toMatchObject({ esp32_connected: true, message: expect.not.stringContaining("ESP32") });
+    }
   });
 
   it.each([["before", true], ["after", false]])("prefers a board that attached %s the simulator", async (_, boardFirst) => {

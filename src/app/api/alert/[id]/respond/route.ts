@@ -38,7 +38,7 @@ export const POST = route<{ params: Promise<{ id: string }> }>(async (req, { rt,
     username: user.username,
   });
   return json({
-    message: connected ? "Response relayed to ESP32 gateway" : "No ESP32 gateway connected — response was not delivered",
+    message: connected ? "Response relayed to the gateway" : "No gateway connected — response was not delivered",
     alert_id: id,
     accepted,
     esp32_connected: connected,

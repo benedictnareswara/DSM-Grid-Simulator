@@ -68,7 +68,7 @@ export const POST = route(async (req, { rt }) => {
   });
   rt.hub.relayAlertToGateway(alert);
   return json({
-    message: connected ? "Alert relayed to ESP32 gateway" : "No ESP32 gateway connected — alert was not delivered",
+    message: connected ? "Alert relayed to the gateway" : "No gateway connected — alert was not delivered",
     esp32_connected: connected,
     alert,
   });

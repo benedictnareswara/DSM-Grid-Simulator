@@ -104,7 +104,7 @@ export default function AccountProfilePage() {
         <div className="ds-card">
           <div className="ds-empty">
             <strong>No such account</strong>
-            It may have been deleted. <Link href="/admin/accounts">Back to accounts</Link>
+            It may have been deleted. <Link href="/admin/accounts" className="ds-link-strong">Back to accounts</Link>
           </div>
         </div>
       </div>

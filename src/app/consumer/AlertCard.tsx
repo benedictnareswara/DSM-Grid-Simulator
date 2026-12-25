@@ -111,8 +111,18 @@ export function AlertCard({
 
         {needsAnswer(state) && (
           <>
+            {/* The commitment, then the choice, then the terms: both buttons have to fit on a small phone
+                without scrolling. */}
+            <p className="ds-alert__ask">{ask}</p>
+            <div className="ds-alert__actions">
+              <button className="ds-btn ds-btn--accept ds-flex-1" onClick={() => reply("accepted")}>
+                Accept and reduce usage
+              </button>
+              <button className="ds-btn" onClick={() => reply("declined")}>
+                Decline
+              </button>
+            </div>
             <dl className="ds-sheet">
-              <SheetRow label="You do">{ask}</SheetRow>
               {/* The same ask as the setpoint a load controller holds. */}
               {throttle && <SheetRow label="Roughly">{throttle}</SheetRow>}
               <SheetRow label="If accept">
@@ -129,15 +139,6 @@ export function AlertCard({
               <SheetRow label="If decline">Nothing changes. Keep using power as normal at the standard rate.</SheetRow>
               {closes !== null && <SheetRow label="Answer by">{clock(closes, now)}</SheetRow>}
             </dl>
-            <div className="ds-alert__actions">
-              <button className="ds-btn ds-btn--accept ds-flex-1" onClick={() => reply("accepted")}>
-                Accept and reduce usage
-              </button>
-              <button className="ds-btn" onClick={() => reply("declined")}>
-                Decline
-              </button>
-            </div>
-            {/* After the buttons, so they fit on a phone screen without scrolling. */}
             {alert.incentive && <p className="ds-muted">{alert.incentive}</p>}
           </>
         )}

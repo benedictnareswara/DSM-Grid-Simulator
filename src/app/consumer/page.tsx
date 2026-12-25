@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   useGridWebSocket,
@@ -144,6 +144,10 @@ function HouseholdApp({ user, onLogout }: { user: User; onLogout: () => void }) 
   const costPerHour = p && m ? m.global_active_power * p.retail_price_idr : null;
   const halted = status?.phase === "paused" || status?.phase === "finished";
 
+  const notificationNotice = !noticeDismissed && (
+    <NotificationNotice {...notifications} onDismiss={() => setNoticeDismissed(true)} />
+  );
+
   return (
     <div className="ds-app">
       {/* Two badges, because readings come straight from the server and alerts only through the
@@ -180,10 +184,6 @@ function HouseholdApp({ user, onLogout }: { user: User; onLogout: () => void }) 
 
         {tab === "alerts" && (
           <>
-            {!noticeDismissed && (
-              <NotificationNotice {...notifications} onDismiss={() => setNoticeDismissed(true)} />
-            )}
-
             <h1 className="ds-title">
               Your alerts
               {cards.length > 0 && (
@@ -195,17 +195,21 @@ function HouseholdApp({ user, onLogout }: { user: User; onLogout: () => void }) 
 
             <LoadError what="your earlier alerts" from={history} />
 
-            {cards.map(({ alert, state }) => (
-              <AlertCard
-                key={alertKey(alert)}
-                alert={alert}
-                state={state}
-                speedBonus={speedBonusLeft(alert, model, now)}
-                now={now}
-                onAnswer={answer}
-              />
+            {cards.map(({ alert, state }, i) => (
+              <Fragment key={alertKey(alert)}>
+                <AlertCard
+                  alert={alert}
+                  state={state}
+                  speedBonus={speedBonusLeft(alert, model, now)}
+                  now={now}
+                  onAnswer={answer}
+                />
+                {/* Under the newest alert, so it never pushes that one's buttons off the screen. */}
+                {i === 0 && notificationNotice}
+              </Fragment>
             ))}
 
+            {cards.length === 0 && notificationNotice}
             {cards.length === 0 && history.loading && (
               <div className="ds-skeleton ds-skeleton--card" role="status" aria-label="Loading your alerts" />
             )}
@@ -489,9 +493,8 @@ function LinkNotice({ gateway, lost }: { gateway: GatewayState; lost: boolean })
   }
   if (gateway === "simulated") {
     return (
-      <Notice title="The gateway is simulated">
-        A program is standing in for the real one. You can answer alerts as usual, but no equipment is switched.
-      </Notice>
+      // Short, because it sits above every alert for as long as the simulation runs.
+      <Notice>The gateway is simulated: answers count as usual, but no equipment is switched.</Notice>
     );
   }
   return null;

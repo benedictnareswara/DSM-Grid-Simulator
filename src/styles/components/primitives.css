@@ -766,6 +766,12 @@ select.ds-input,
   line-height: 1.5;
 }
 
+.ds-alert__ask {
+  font-size: var(--fs-md);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
 .ds-alert__problem {
   font-size: var(--fs-sm);
   color: var(--danger);

@@ -81,6 +81,7 @@ an accepted "shed" switches the load *on* at the reduced level and off again aft
 | Alert pushed, or a household declines | no change |
 | First accept of an alert | runs at `100 − shed / LCU_CAPACITY_W × 100` percent. Shedding 1000 W of 3000 W gives 66.7%, a 2000 W target. |
 | More accepts of the same alert | no change, the window is not extended |
+| Accept of an alert whose command was never confirmed | the command is sent again. If the LCU had in fact received it, its window restarts. |
 | Accept of a different alert while one is running | switches to the new level and starts the new window |
 | Window over | 0% (off). It does not go back to an earlier level. |
 | A household declines after accepting, or the server or gateway goes down | no change, the LCU times the window itself |
@@ -121,7 +122,8 @@ These constants in `firmware/lcu/main.cpp` describe *your* hardware:
   board connected to Wi-Fi is locked to its access point's channel. So both boards join the
   Wi-Fi in `.env` and follow the AP together.
 - **The LCU only obeys the gateway** named by `GATEWAY_MAC`. Commands from any other ESP32 in
-  range are logged (`REJECTED command from …`) and ignored.
+  range are logged (`REJECTED command from …`) and ignored. Until `GATEWAY_MAC` is set, the LCU
+  accepts commands from **any** ESP32, so set it before connecting mains.
 - **The gateway only commands the LCU** named by `LCU_MAC`, and only for alerts that actually
   passed through it.
 

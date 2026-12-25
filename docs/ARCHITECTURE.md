@@ -66,9 +66,9 @@ always gives the same replay.
 | P5 | **Emergency score** | 0.35·voltage + 0.30·ramp z-score + 0.35·overload | > 0.6 |
 | P6 | **Price** | PLN-style time-of-use base, raised by grid strain | retail > 2× normal for this hour |
 
-Thresholds are tagged in the pipeline config as *standards-adjacent* (e.g. ±5 % voltage, 3σ
-ramp, a 50 Hz grid-code band) or *tuned for this demo*. The operator can move all six at
-runtime (`POST /api/thresholds`), and that genuinely retunes the engine. The dataset's own
+The default gates are demo choices. [SIGNALS.md](SIGNALS.md) has each formula, how often each
+gate trips, how they compare with the Indonesian codes, and where the model is weak. The operator
+can move all six at runtime (`POST /api/thresholds`), and that genuinely retunes the engine. The dataset's own
 baked-in `*_triggered` columns are ignored.
 
 ## From signal to alert
@@ -86,7 +86,8 @@ baked-in `*_triggered` columns are ignored.
 
 **One alert per tick.** When several gates fire at once, the highest severity wins; ties go
 to the more urgent parameter: emergency > frequency > reserve > peak load > renewables > price.
-Losing a tie isn't suppression; the loser simply fires on a later tick.
+A loser can fire on a later tick if it is still over its gate; if it clears first, that crossing is
+never announced.
 
 **Cooldowns.** After a parameter fires it stays quiet for a number of simulated minutes set
 by severity: emergency 60, critical 120, warning 300, info 600. Info is the longest because its
@@ -135,6 +136,15 @@ recorded as *not delivered* and nothing reaches a phone. The rules that keep thi
   `delivered_at IS NOT NULL`, so history can't become a second delivery path.
 - Consumer ticks are rebuilt with `alerts: []` rather than filtered.
 
+- The server remembers what it handed to each gateway and accepts each echo once, from that gateway
+  only. Phones get the server's own copy, never the echo's text.
+- The audit log notes that a household answered, but not which way, until the gateway echoes it.
+- An answer is refused once the alert's window has passed, so a late tap can't switch the load.
+
+**One gateway at a time.** If several are attached, a board is used before a simulated one, then the
+newest. `npm run gateway:sim` takes the same path as the board, but it declares itself, and
+`esp32_status` carries `simulated: true` so both apps say so.
+
 **Two planes.** Telemetry (the tick) goes straight to every dashboard and is never gated.
 Only alerts and answers cross the gateway. Control messages (`system_reset`,
 `accounts_changed`, `esp32_status`) carry no alert content.
@@ -165,7 +175,9 @@ When a household accepts, the gateway commands the LCU (`firmware/gateway/espnow
   gateway sends `100 − shed/capacity × 100`. A missing setpoint is refused rather than
   defaulted, because "0 W to shed" would mean full power.
 - **One command per alert.** Many households can accept one alert, but there's one load. The
-  first acked accept arms it; the rest are tallied by the server and not re-sent.
+  first acked accept arms it; the rest are tallied by the server and not re-sent. If only the
+  radio ack is lost, the LCU's `GOT` reply arms it instead; with neither, the next accept sends the
+  command again. The LCU is commanded only after the answer has gone back to the server.
 - **The channel.** ESP-NOW only works when both radios share a channel, and an ESP32 connected
   to Wi-Fi can't leave its AP's channel. So **both boards join the same Wi-Fi** and follow the
   AP together (`LCU_CHANNEL 0`). If an LCU is fixed on another channel, the gateway detects it
@@ -174,7 +186,8 @@ When a household accepts, the gateway commands the LCU (`firmware/gateway/espnow
   are logged and ignored. With `GATEWAY_MAC` unset, it accepts any sender.
 - **Bring-up console.** Type `1000,2` in the gateway's serial monitor to command 1000 W for
   2 minutes without the server. `scan` sweeps channels for the LCU; `bcast` sends a broadcast
-  probe to tell a wrong channel apart from a wrong MAC.
+  probe to tell a wrong channel apart from a wrong MAC. Both probes are real commands and end a
+  running event; see [HARDWARE.md](HARDWARE.md).
 
 Wire contract (`firmware/shared/dsm_protocol.h`): `PowerCommand {float powerPercent; uint32_t
 duration_ms}` is 8 bytes; `StatusMessage {char message[20]}` is 20 bytes. The two are told apart
@@ -190,11 +203,13 @@ by size only.
   Reusing a spent refresh token revokes every session for that user.
 - The account row and its status are re-read on every request. Suspending or deleting someone
   also closes their live sockets (close code 4401), so it takes effect immediately.
-- Login and registration allow 5 failures per IP and username per 15 minutes.
+- Login and registration allow 5 failures per IP and username per 15 minutes. Someone on the same
+  address can therefore lock a name for that long.
 - The gateway authenticates with the static `GATEWAY_TOKEN`: it has no clock to run a refresh
   cycle, and the token is compiled into its firmware from `.env`.
 - The **audit log** is append-only. Labels are snapshots, so a deleted account is still named,
-  and "Clear log" only hides rows.
+  and "Clear log" only hides rows. Autopushes are recorded as `system`, and anything carried by the
+  simulated gateway has `simulated_gateway: true`.
 
 ## Configuration flow
 
@@ -240,4 +255,7 @@ the proxy.
 | `src/app/admin`, `src/app/consumer` | the operator dashboard and the household app |
 | `src/styles/` | design tokens and `ds-*` component styles (Tailwind v4) |
 | `firmware/` | PlatformIO project for both boards |
+| `scripts/gateway-sim.ts`, `scripts/virtual-bench.ts` | the two boards in software |
+| `scripts/backtest.ts` | counts what each signal does over a whole dataset |
+| `firmware/test/` | the boards' arithmetic, checked on your computer |
 | `tests/parity/` | replays the sample through the engine and checks it against the original Python output |

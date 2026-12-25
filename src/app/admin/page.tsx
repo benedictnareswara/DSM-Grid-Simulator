@@ -87,7 +87,7 @@ export default function AdminDashboard() {
   const speedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<{ what: string; why: string } | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmReset, setConfirmReset] = useState<"reset" | "restart" | null>(null);
   const [tuning, setTuning] = useState(false);
   const [testing, setTesting] = useState(false);
 
@@ -211,13 +211,16 @@ export default function AdminDashboard() {
   const start = useCallback(() => control("start the run", apiStart), [control]);
   const pause = useCallback(() => control("pause the run", apiPause), [control]);
   const resume = useCallback(() => control("resume the run", apiResume), [control]);
-  /** Rewind, then run from the top. The only way out of `finished`. */
-  const restart = () => control("restart the run", () => apiReset().then(apiStart));
   // The server broadcasts system_reset, which is what empties the feeds on this dashboard, every
   // other admin tab, and every household's phone.
   const reset = () => {
-    setConfirmReset(false);
+    setConfirmReset(null);
     return control("reset the run", apiReset);
+  };
+  /** Rewind, then run from the top. The only way out of `finished`, and it purges like any reset. */
+  const restart = () => {
+    setConfirmReset(null);
+    return control("restart the run", () => apiReset().then(apiStart));
   };
 
   /** The slider moves freely and the server hears where it stopped. */
@@ -320,9 +323,9 @@ export default function AdminDashboard() {
         {phase === "finished" && (
           <button
             className="ds-btn ds-btn--primary"
-            onClick={restart}
+            onClick={() => setConfirmReset("restart")}
             disabled={busy}
-            title="The dataset is exhausted — this rewinds to tick 0 and runs again"
+            title="The dataset is exhausted — this clears every feed, rewinds to tick 0 and runs again"
           >
             Restart
           </button>
@@ -330,7 +333,7 @@ export default function AdminDashboard() {
 
         <button
           className="ds-btn"
-          onClick={() => (hasDataToPurge ? setConfirmReset(true) : void reset())}
+          onClick={() => (hasDataToPurge ? setConfirmReset("reset") : void reset())}
           disabled={busy}
           title="Rewind to tick 0 and clear every alert feed, on this dashboard and every connected phone"
         >
@@ -548,12 +551,13 @@ export default function AdminDashboard() {
 
       {confirmReset && (
         <ResetConfirm
+          restart={confirmReset === "restart"}
           tick={status?.current_tick ?? 0}
           alertCount={feed.length}
           responseCount={allResponses.length}
           consumerCount={consumerCount}
-          onConfirm={reset}
-          onCancel={() => setConfirmReset(false)}
+          onConfirm={confirmReset === "restart" ? restart : reset}
+          onCancel={() => setConfirmReset(null)}
         />
       )}
     </div>

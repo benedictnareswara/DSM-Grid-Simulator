@@ -4,6 +4,7 @@ import { Dialog } from "@/components/Dialog";
 
 /** Reset is the one irreversible control on the dashboard, so it names what it destroys. */
 export function ResetConfirm({
+  restart,
   tick,
   alertCount,
   responseCount,
@@ -11,6 +12,8 @@ export function ResetConfirm({
   onConfirm,
   onCancel,
 }: {
+  /** The run starts again straight after. */
+  restart: boolean;
   tick: number;
   alertCount: number;
   responseCount: number;
@@ -19,8 +22,8 @@ export function ResetConfirm({
   onCancel: () => void;
 }) {
   return (
-    <Dialog label="Reset the simulation" onClose={onCancel}>
-      <h2 className="ds-modal__title">Reset the simulation?</h2>
+    <Dialog label={restart ? "Restart the simulation" : "Reset the simulation"} onClose={onCancel}>
+      <h2 className="ds-modal__title">{restart ? "Restart" : "Reset"} the simulation?</h2>
       <div className="ds-modal__body">
         This rewinds to <strong>tick 0</strong> from tick{" "}
         <strong>{tick.toLocaleString()}</strong>, clears the alert cooldowns, and empties
@@ -37,7 +40,7 @@ export function ResetConfirm({
           Cancel
         </button>
         <button className="ds-btn ds-btn--danger" onClick={onConfirm}>
-          Reset everything
+          {restart ? "Reset and restart" : "Reset everything"}
         </button>
       </div>
     </Dialog>

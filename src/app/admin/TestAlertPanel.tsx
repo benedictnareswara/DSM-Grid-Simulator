@@ -29,15 +29,18 @@ export function TestAlertPanel({
   const incentives = incentivesLoad.data;
   const [parameter, setParameter] = useState("peak_load");
   const [severity, setSeverity] = useState("critical");
-  const [windowMins, setWindowMins] = useState<number | null>(null);
-  // null = untouched, so the server derives it. A number here is an override.
-  const [watts, setWatts] = useState<number | null>(null);
+  // The two number fields as typed; null = untouched. Kept as text so that a field can be emptied on
+  // the way to another number, rather than springing back to its default under the operator's cursor.
+  const [windowText, setWindowText] = useState<string | null>(null);
+  const [wattsText, setWattsText] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // The server's own default for this severity, until the operator sets one.
   const defaultWindow = defaultWindowMinutes(incentives, severity) ?? 120;
-  const effectiveWindow = windowMins ?? defaultWindow;
+  const effectiveWindow = windowText === null ? defaultWindow : Number(windowText);
+  // null = left to the server to derive. A number here is an override.
+  const watts = wattsText ? Number(wattsText) : null;
 
   const preview = previewSetpoint(incentives, parameter, severity, effectiveWindow);
   const effectiveWatts = watts ?? preview?.watts ?? null;
@@ -105,7 +108,7 @@ export function TestAlertPanel({
             value={parameter}
             onChange={(e) => {
               setParameter(e.target.value);
-              setWatts(null);
+              setWattsText(null);
             }}
           >
             {PARAMETERS.filter(Boolean).map((p) => (
@@ -127,8 +130,8 @@ export function TestAlertPanel({
             onChange={(e) => {
               setSeverity(e.target.value);
               // Both defaults key off severity, so a change re-derives them.
-              setWindowMins(null);
-              setWatts(null);
+              setWindowText(null);
+              setWattsText(null);
             }}
           >
             {SEVERITIES.filter(Boolean).map((s) => (
@@ -152,12 +155,11 @@ export function TestAlertPanel({
             type="number"
             className="ds-input"
             min={1}
-            max={720}
-            value={effectiveWindow}
+            max={1440}
+            value={windowText ?? defaultWindow}
             onChange={(e) => {
-              const n = Number(e.target.value);
-              setWindowMins(Number.isFinite(n) && n > 0 ? n : null);
-              setWatts(null);
+              setWindowText(e.target.value);
+              setWattsText(null);
             }}
           />
           <p className="ds-muted ds-muted--xs">
@@ -176,17 +178,9 @@ export function TestAlertPanel({
             className="ds-input"
             min={0}
             step={50}
-            value={effectiveWatts ?? ""}
+            value={wattsText ?? preview?.watts ?? ""}
             placeholder={preview ? String(preview.watts) : "derived from severity"}
-            onChange={(e) => {
-              const raw = e.target.value;
-              if (raw === "") {
-                setWatts(null);
-                return;
-              }
-              const n = Number(raw);
-              setWatts(Number.isFinite(n) && n >= 0 ? n : null);
-            }}
+            onChange={(e) => setWattsText(e.target.value)}
           />
           {/* The honest label on the number in the box: whose it is. */}
           <p className="ds-muted ds-muted--xs">
@@ -204,7 +198,9 @@ export function TestAlertPanel({
           <span className="ds-sheet__value">
             {effectiveShed != null && effectiveWatts != null
               ? `${kwh(effectiveShed)} kWh — about ${idr(effectiveWatts)} W for ${effectiveWindow} min`
-              : "not known until the incentive model loads"}
+              : effectiveWindow > 0
+                ? "not known until the incentive model loads"
+                : "needs a window of at least one minute"}
           </span>
         </div>
         <div className="ds-sheet__row">
@@ -233,7 +229,7 @@ export function TestAlertPanel({
         </button>
         <button
           className="ds-btn ds-btn--primary"
-          disabled={sending || effectiveWatts == null}
+          disabled={sending || !(effectiveWindow > 0) || effectiveWatts == null}
           onClick={send}
         >
           {sending ? "Sending…" : "Send alert"}

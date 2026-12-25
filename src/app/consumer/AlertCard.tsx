@@ -10,7 +10,7 @@ import { DEFAULT_PARAMETER_ASK, PARAMETER_ASKS, type DSMAlert } from "@/lib/type
 const WORD: Record<Answer, string> = { accepted: "accept", declined: "decline" };
 
 const FAILURE: Record<AnswerFailure, string> = {
-  "gateway-down": "The gateway that carries answers is offline. Answer again once Alert gateway at the top reads Up.",
+  "gateway-down": "The gateway that carries answers was offline. Answer again once Alert gateway at the top stops reading Down.",
   unconfirmed: "The gateway took it but never confirmed it. Please answer again.",
   "no-server": "There was no reply from the server. Check your connection, then answer again.",
   "server-error": "The server had a problem with it. Please answer again.",

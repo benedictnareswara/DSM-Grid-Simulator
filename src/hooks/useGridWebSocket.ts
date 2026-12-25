@@ -321,12 +321,8 @@ export function useGridWebSocket({
         reconnectTimeoutRef.current = setTimeout(connect, 2000);
       };
 
-      ws.onerror = (err) => {
-        // Closing a socket that is still connecting (React's dev double-mount does this) fires an
-        // error that means nothing.
-        if (!isCleaningUp) console.error("[WS] Error:", err);
-        ws.close();
-      };
+      // The event says nothing, the browser logs the failed connection itself, and onclose retries.
+      ws.onerror = () => ws.close();
     }
 
     connect();

@@ -56,7 +56,10 @@ const VIEWS: { id: ChartView; label: string; title: string }[] = [
   { id: "savings", label: "Saved", title: "Energy shifted so far" },
 ];
 
-/** The three views of the run, in one card. */
+/**
+ * The three views of the run, in one card. None of them animates: a line easing towards a new reading
+ * over 1.5 s never gets there when readings arrive faster than that, and shows values nobody measured.
+ */
 export function GridCharts({
   history,
   savings,
@@ -185,6 +188,7 @@ export function GridCharts({
             </ReferenceLine>
             <Area
               yAxisId="kw"
+              isAnimationActive={false}
               type="monotone"
               dataKey="demand"
               stroke={c.accent}
@@ -194,6 +198,7 @@ export function GridCharts({
             />
             <Area
               yAxisId="pct"
+              isAnimationActive={false}
               type="monotone"
               dataKey="renewable"
               stroke={c.renew}
@@ -256,6 +261,7 @@ export function GridCharts({
             />
             <Line
               yAxisId="freq"
+              isAnimationActive={false}
               type="monotone"
               dataKey="frequency"
               stroke={c.accent}
@@ -265,6 +271,7 @@ export function GridCharts({
             />
             <Line
               yAxisId="price"
+              isAnimationActive={false}
               type="monotone"
               dataKey="price"
               stroke={c.renew}
@@ -328,6 +335,7 @@ export function GridCharts({
               />
               {/* No legend: one series, already named by the card title. */}
               <Area
+                isAnimationActive={false}
                 type="monotone"
                 dataKey="kwh"
                 stroke={c.accent}

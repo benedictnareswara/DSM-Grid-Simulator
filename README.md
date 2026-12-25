@@ -1,15 +1,32 @@
-# DSM — Demand-Side Management Grid Simulator
+# DSM: Demand-Side Management Grid Simulator
 
-Replays four years of real household power data as a simulated neighbourhood grid
-(Indonesian PLN, 220 V / 50 Hz). When the grid is stressed, the operator sends an
-alert to households' phones, and when a household accepts, an ESP32 actually turns
-down a real electrical load.
+When a grid is stressed, it can be cheaper to ask people to use less than to generate more. This
+project runs that conversation end to end: it replays real household power data as a small
+Indonesian neighbourhood (PLN, 220 V / 50 Hz), warns an operator, sends the alert to households'
+phones, and when someone accepts, an ESP32 dims a real electrical load.
+
+![Operator dashboard replaying the sample, with the gateway marked as simulated](docs/images/dashboard.png)
 
 - **Operator dashboard:** live grid gauges, alert feed, thresholds you can tune, accounts, audit log
-- **Household app:** a phone web app (installable) with alerts, grid status and estimated savings
-- **Two ESP32 boards:** a *gateway* that carries every alert and answer, and a *load controller* (LCU) that dims the load
+- **Household app:** an installable phone web app with alerts, grid status and estimated savings
+- **Two ESP32 boards:** a *gateway* that carries every alert and answer, and a *load controller*
+  (LCU) that dims the load. No boards? `npm run gateway:sim` stands in for both.
 
 Everything runs on your own computer and Wi-Fi. No cloud account is needed.
+
+<img src="docs/images/phone.png" alt="Household app: a new alert, the accepted alert, and estimated savings" width="720">
+
+## What is real and what is modelled
+
+| | |
+|---|---|
+| **Measured** | One house's power and voltage, every minute for almost four years ([UCI dataset](https://archive.ics.uci.edu/dataset/235)). The full replay is 2,049,662 rows; the sample in this repo is 30,240 (three weeks). |
+| **Modelled** | The neighbourhood (that house × 150), and the grid frequency, reserve, renewables, emergency score and price. |
+| **Estimated** | Energy saved and credit earned. Accepting an alert doesn't change the replay, so nothing is metered, and both apps say so. |
+
+At the default thresholds the full replay raises 25.6 alerts per simulated day, which is more than
+real households would put up with. `npm run backtest` reproduces that count, and
+[docs/SIGNALS.md](docs/SIGNALS.md) explains what each signal can and can't tell you.
 
 ---
 
@@ -42,9 +59,16 @@ To try the household side, open the *Phones on Wi-Fi* address that `npm run dev`
 (for example `http://192.168.1.20:3000`) on your phone, create an account, then approve
 it in the dashboard under **Accounts**.
 
-> **Why don't alerts reach the phone yet?** By design, every alert travels through the
-> ESP32 gateway. With no gateway connected the dashboard shows **Gateway: Down** and
-> pushes aren't delivered. Add the hardware below to complete the loop.
+**See the whole loop without boards.** Every alert has to pass through a gateway, so with none
+attached a push reaches nobody. In a second terminal, run:
+
+```bash
+npm run gateway:sim
+```
+
+It stands in for both ESP32s: it relays alerts and answers, and prints what the load would do. Both
+apps show the gateway as **Simulated**. Push an alert, accept it on the phone, and watch the log. Add
+`-- --speed 60` to run a one-hour event in a minute. A real gateway always takes over from it.
 
 ## Adding the hardware
 
@@ -67,7 +91,10 @@ it in the dashboard under **Accounts**.
    ```
 4. With `npm run dev` running, the gateway finds your computer by itself and the
    dashboard shows **Gateway: Up**. Push an alert, accept it on a phone, and the LCU
-   turns the load down.
+   runs the load at the reduced level until the window ends.
+
+The LCU keeps the load **off** when no event is running. Read
+[what the load does](docs/HARDWARE.md#what-the-load-does) before connecting anything to the mains.
 
 ## Configuration
 
@@ -136,16 +163,25 @@ firmware/         both ESP32 boards (PlatformIO); settings come from .env
 data/             the sample dataset (and the full one, once downloaded)
 tools/pipeline/   optional Python script that built the dataset
 tests/            npm test
+firmware/test/    checks the boards' arithmetic on your computer
 ```
 
 ## Development
 
 ```bash
 npm test             # unit, API and realtime tests (includes parity with the original Python engine)
+firmware/test/run.sh # the boards' power and timing arithmetic (needs only g++)
+npm run backtest     # how often each signal fires over the sample
 npm run lint
 npm run typecheck
 npm run build        # production build; then `npm start`
 ```
+
+## Credits
+
+Built during a 2026 internship at Indonesia's National Research and Innovation Agency (BRIN) with the
+CS-IS Lab, by a team of two interns with Benedict Nareswara as primary developer. The LCU firmware is
+adapted from firmware provided by the project supervisor.
 
 ## License
 

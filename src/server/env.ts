@@ -8,10 +8,15 @@ import { z } from "zod";
 
 const URL_SAFE = /^[A-Za-z0-9_-]+$/;
 
+// The values in .env.example are public, so a copied file must not start with them: anyone could sign
+// their own operator token.
+const notPlaceholder = (v: string) => !v.startsWith("replace-with-");
+const PLACEHOLDER = "still has the placeholder from .env.example";
+
 const schema = z.object({
-  JWT_SECRET: z.string().min(32, "must be at least 32 characters"),
+  JWT_SECRET: z.string().min(32, "must be at least 32 characters").refine(notPlaceholder, PLACEHOLDER),
   // Checked in constant time against `?token=` on /ws/gateway.
-  GATEWAY_TOKEN: z.string().min(16).regex(URL_SAFE, "must be URL-safe (A-Z a-z 0-9 _ -)"),
+  GATEWAY_TOKEN: z.string().min(16).regex(URL_SAFE, "must be URL-safe (A-Z a-z 0-9 _ -)").refine(notPlaceholder, PLACEHOLDER),
 
   // Used only on the first boot that finds no admin account (see seed-admin.ts).
   ADMIN_USERNAME: z.string().default("admin"),

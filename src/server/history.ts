@@ -1,6 +1,6 @@
 /** Reading persisted alerts and answers. */
 
-import { and, desc, eq, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import type { ParticipationEntry, ResponseSummary } from "@/lib/types";
 import { z } from "zod";
 import type { Conn } from "./db/client";
@@ -33,6 +33,8 @@ export function responsesFor(db: Conn, alertRows: AlertRow[]): Map<string, Respo
 
 export const ParticipationQuery = z.object({
   user_id: z.string().optional(),
+  /** Any part of a username. */
+  household: z.string().optional(),
   accepted: qBool.optional(),
   severity: z.string().optional(),
   parameter: z.string().optional(),
@@ -41,6 +43,7 @@ export const ParticipationQuery = z.object({
 /** Filters shared by the participation list and its count, so the pager can't disagree with the page. */
 export function participationWhere(f: {
   user_id?: string;
+  household?: string;
   accepted?: boolean;
   severity?: string;
   parameter?: string;
@@ -48,6 +51,10 @@ export function participationWhere(f: {
   return and(
     isNull(alerts.clearedAt),
     f.user_id ? eq(alertResponses.userId, f.user_id) : undefined,
+    // instr rather than LIKE, where a "_" in the name being looked for would match anything.
+    f.household
+      ? sql`${alertResponses.userId} in (select ${users.id} from ${users} where instr(${users.username}, ${f.household.toLowerCase()}) > 0)`
+      : undefined,
     f.accepted !== undefined ? eq(alertResponses.accepted, f.accepted) : undefined,
     f.severity ? eq(alerts.severity, f.severity) : undefined,
     f.parameter ? eq(alerts.parameter, f.parameter) : undefined,

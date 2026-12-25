@@ -96,6 +96,8 @@ export interface DSMAlert {
   target_reduction_w?: number | null;
   /** Set by backend autopush. */
   auto_push_status?: "sent" | "esp32_offline" | null;
+  /** Client-side only: epoch ms the gateway delivered this, for the speed bonus and the closing time. */
+  received_at?: number;
 }
 
 export interface DSMResponse {
@@ -180,6 +182,8 @@ export interface PersistedAlert {
   auto_pushed: boolean;
   push_attempts: number;
   delivered_at?: string | null;
+  /** How long ago that was by the server's clock. Consumer endpoint only: a phone's may be wrong. */
+  delivered_ago_ms?: number;
   ignored_at?: string | null;
   /** null means pending — nobody has acted on it yet. */
   outcome?: AlertOutcome | null;
@@ -322,16 +326,6 @@ export interface PushedAlertMessage {
   alert: DSMAlert;
 }
 
-/** Tracks an alert + the action the consumer took */
-export interface AlertLogEntry {
-  alert: DSMAlert;
-  action: "accepted" | "declined" | "pending";
-  actionAt?: string;
-  /** Whether this household's answer has made it through the gateway. */
-  delivery?: "sending" | "failed";
-  failedAction?: "accepted" | "declined";
-}
-
 /** The one value the controls switch on. */
 export type SimulationPhase = "idle" | "running" | "paused" | "finished";
 
@@ -377,6 +371,8 @@ export interface TickMessage {
   user_id?: string;
   username?: string;
   connected?: boolean;
+  /** esp32_status: the gateway is `npm run gateway:sim`, not a board. */
+  simulated?: boolean;
   enabled?: boolean;
   /** client_count: number of consumer sockets currently attached. */
   consumers?: number;

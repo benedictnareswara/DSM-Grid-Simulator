@@ -18,6 +18,7 @@
   top: 0;
   z-index: 20;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
@@ -50,6 +51,22 @@
   letter-spacing: 0;
 }
 
+/* The two links this app depends on, on a row of their own so their states fit in words. */
+.ds-app__links {
+  flex-basis: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.ds-app__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .ds-app__body {
   flex: 1;
   display: flex;
@@ -65,6 +82,11 @@
   color: var(--text-faint);
   text-align: center;
   padding: 0 var(--sp-4) var(--sp-2);
+}
+
+/* Thumb-sized: this is the one decision the app exists for. */
+.ds-app .ds-alert__actions .ds-btn {
+  min-height: 44px;
 }
 
 .ds-tabbar {
@@ -103,7 +125,7 @@
 }
 
 /* A filled pill rather than a colour swap alone. */
-.ds-tab[aria-selected="true"] {
+.ds-tab[aria-current="page"] {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;

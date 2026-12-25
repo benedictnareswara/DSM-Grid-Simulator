@@ -1,34 +1,17 @@
 "use client";
 
-import { throttleLine } from "@/lib/domain";
+import { plainTitle, throttleLine } from "@/lib/domain";
+import { canRelay, type GatewayState } from "@/lib/gateway";
+import { isFailed, type Outcome } from "@/lib/outcome";
 import type { DSMAlert, DSMResponse } from "@/lib/types";
-
-/** What has happened to an alert, from the dashboard's point of view. */
-export type Outcome =
-  | "sending" // handed to the gateway, waiting for its delivery echo
-  | "pushed"
-  | "failed-gateway" // backend accepted it but no ESP32 was attached
-  | "failed-request" // the request itself never completed
-  | "ignored"
-  | "auto-pushed";
-
-/**
- * The two failure kinds behave identically (the alert is undelivered and keeps a Resend) but they
- * are not the same event, and saying "esp32 down" for a network error puts a false cause on screen
- * next to a header badge reading "ESP32 Up".
- */
-export const isFailed = (o: Outcome | null) =>
-  o === "failed-gateway" || o === "failed-request";
-
-/** Composite identity of an alert. */
-export const keyOf = (alert: DSMAlert) => alert.id + alert.tick;
 
 /** One row of the alert feed. */
 export function AlertRow({
   alert,
   outcome,
   isPushing,
-  esp32Connected,
+  gateway,
+  problem,
   responses,
   onPush,
   onIgnore,
@@ -37,7 +20,9 @@ export function AlertRow({
   alert: DSMAlert;
   outcome: Outcome | null;
   isPushing: boolean;
-  esp32Connected: boolean;
+  gateway: GatewayState;
+  /** Why the last action on this row did not work, if it didn't. */
+  problem?: string;
   responses: DSMResponse[];
   onPush: (alert: DSMAlert) => void;
   onIgnore: (alert: DSMAlert) => void;
@@ -51,10 +36,10 @@ export function AlertRow({
   // Say what actually went wrong.
   const failureText =
     outcome === "failed-request"
-      ? "Not delivered: the request failed"
-      : alert.auto_push_status === "esp32_offline" && outcome === "failed-gateway"
-        ? "Autopush failed: gateway offline"
-        : "Not delivered: gateway offline";
+      ? "Not delivered: the push request failed"
+      : alert.auto_push_status === "esp32_offline"
+        ? "Not delivered: no gateway when autopush tried"
+        : "Not delivered: no gateway confirmed it";
 
   return (
     <div
@@ -67,7 +52,7 @@ export function AlertRow({
       <div className="ds-alert__body">
         <div className="ds-alert__head">
           <div className="ds-flex-1">
-            <div className="ds-alert__title">{alert.title}</div>
+            <div className="ds-alert__title">{plainTitle(alert.title)}</div>
             <div className="ds-alert__msg">{alert.message}</div>
           </div>
 
@@ -90,14 +75,19 @@ export function AlertRow({
               <button
                 className="ds-btn ds-btn--primary ds-btn--sm"
                 onClick={() => onPush(alert)}
-                disabled={isPushing || !esp32Connected}
+                disabled={isPushing || !canRelay(gateway)}
                 title={
-                  esp32Connected
+                  canRelay(gateway)
                     ? "Push this alert to the gateway again"
-                    : "The ESP32 gateway is offline — a resend would fail too"
+                    : "There is no gateway to carry it, so a resend would fail too"
                 }
               >
                 {isPushing ? "Resending…" : "Resend"}
+              </button>
+            )}
+            {failed && (
+              <button className="ds-btn ds-btn--sm" onClick={() => onIgnore(alert)} disabled={isPushing}>
+                Ignore
               </button>
             )}
             {outcome === "ignored" && (
@@ -107,6 +97,12 @@ export function AlertRow({
             )}
           </div>
         </div>
+
+        {problem && (
+          <p className="ds-alert__problem" role="alert">
+            {problem}
+          </p>
+        )}
 
         <div className="ds-alert__tags">
           {outcome === "sending" && (
@@ -131,7 +127,7 @@ export function AlertRow({
           {throttle ? (
             <span
               className="ds-tag"
-              title="The kWh ask expressed as a controller setpoint — what the upcoming throttle would hold"
+              title="The same ask as a setpoint: the watts to shed, and for how long"
             >
               {throttle}
             </span>

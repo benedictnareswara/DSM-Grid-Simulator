@@ -10,6 +10,7 @@ export const POST = route(async (req, { rt }) => {
   const tickAtReset = rt.simulator.currentTick;
   rt.simulator.reset();
   clearHistory(rt.db);
+  rt.hub.forgetInFlight();
   recordAudit(rt.db, AUDIT.SIM_RESET, {
     actor: admin,
     targetType: "simulation",

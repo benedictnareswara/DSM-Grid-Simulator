@@ -4,6 +4,8 @@ import type { DSMAlert, GridState, SimulationPhase, SimulationStatus } from "@/l
 import type { DB } from "../db/client";
 import type { Hub } from "../realtime/hub";
 import { markPushed, recordTrigger } from "../alerts/store";
+import { gatewayDetail, recordAudit } from "../audit";
+import { AUDIT } from "../db/schema";
 import {
   AUTOPUSH_DEFAULT_ENABLED,
   AUTOPUSH_MIN_SEVERITY,
@@ -168,6 +170,12 @@ export class Simulator {
       const relayed = this.hub.gatewayConnected;
       alert.auto_push_status = relayed ? "sent" : "esp32_offline";
       markPushed(this.db, alert, null, true, relayed);
+      recordAudit(this.db, AUDIT.ALERT_PUSH, {
+        targetType: "alert",
+        targetId: alert.id,
+        targetLabel: alert.title,
+        detail: { severity: alert.severity, tick: alert.tick, ...gatewayDetail(this.hub), auto: true },
+      });
       this.hub.relayAlertToGateway(alert);
       console.log(`[Simulator] Autopush [${alert.severity}] ${alert.title} -> ${alert.auto_push_status}`);
     }
@@ -200,7 +208,9 @@ export class Simulator {
       this.hub.broadcastStatus(this.getStatus());
     } catch (err) {
       console.error("[Simulator] Error:", err);
-      this.running = false;
+      this.stop();
+      // Without this every dashboard goes on showing a run that has died.
+      this.hub.broadcastStatus(this.getStatus());
     }
   }
 }

@@ -1,73 +1,33 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   useGridWebSocket,
   playAlertSound,
-  apiRespondToAlert,
   apiGetMyAlertHistory,
   apiGetMySavings,
   apiGetIncentiveModel,
 } from "@/hooks/useGridWebSocket";
 import { useAlertNotifications } from "@/hooks/useAlertNotifications";
 import { useAuth } from "@/hooks/useAuth";
-import {
-  PARAMETER_ASKS,
-  DEFAULT_PARAMETER_ASK,
-  type DSMAlert,
-  type AlertLogEntry,
-  type PersistedAlert,
-  type SavingsSummary,
-  type IncentiveModel,
-} from "@/lib/types";
-// The credit model lives on the backend now.
-import {
-  capturedFraction,
-  estimatedCredit,
-  getVerdict,
-  idr,
-  kwh,
-  multiplier,
-  shedKwh,
-  throttleLine,
-  topSpeedBonus,
-} from "@/lib/domain";
-import { DELIVERY_GRACE_MS } from "@/lib/constants";
+import { useFetched } from "@/hooks/useFetched";
+import { useTheme } from "@/hooks/useTheme";
+import { cardState, needsAnswer, nextChange, speedBonusLeft, type Answer, type CardState } from "@/lib/answers";
+import { capturedFraction, getVerdict, idr, kwh, multiplier, plainTitle } from "@/lib/domain";
+import type { GatewayState } from "@/lib/gateway";
+import { alertKey, fromPersisted } from "@/lib/live";
+import type { DSMAlert, User } from "@/lib/types";
+import { GatewayBadge } from "@/components/GatewayBadge";
+import { LoadError } from "@/components/LoadError";
 import { Metric } from "@/components/Metric";
 import { Notice } from "@/components/Notice";
+import { ReadingsBadge } from "@/components/ReadingsBadge";
 import { Icon, type IconName } from "@/components/Icon";
 import { BrinEmblem } from "@/components/Brand";
-
-/** One answer. */
-type Decision = {
-  action: "accepted" | "declined";
-  actionAt: string;
-  delivery?: "sending" | "failed";
-};
-
-/** A persisted alert, back in the shape the UI already renders. */
-function fromPersisted(row: PersistedAlert): DSMAlert {
-  return {
-    id: row.alert_id,
-    tick: row.tick,
-    timestamp: row.timestamp,
-    severity: row.severity,
-    parameter: row.parameter,
-    title: row.title,
-    message: row.message,
-    incentive: row.incentive ?? undefined,
-    value: row.value,
-    threshold: row.threshold,
-    reward_idr_per_kwh: row.reward_idr_per_kwh,
-    // Must be copied, or a *restored* alert loses what it asks for and the pre-answer preview reads
-    // "no bill credit applies to this alert" for one worth thousands of rupiah.
-    expected_shed_kwh: row.expected_shed_kwh,
-    duration_minutes: row.duration_minutes,
-    target_reduction_w: row.target_reduction_w,
-    auto_push_status: row.auto_pushed ? "sent" : null,
-  };
-}
+import { AlertCard } from "./AlertCard";
+import { NotificationNotice } from "./NotificationNotice";
+import { useAnswers, useNow } from "./useAnswers";
 
 /** Grid conditions in household language, for the savings breakdown. */
 const PARAMETER_LABELS: Record<string, string> = {
@@ -87,257 +47,111 @@ const TABS: { id: Tab; label: string; icon: IconName }[] = [
   { id: "savings", label: "Savings", icon: "savings" },
 ];
 
-export default function ConsumerApp() {
-  const { isAuthenticated, role, logout, isLoading } = useAuth();
+export default function ConsumerPage() {
+  const { role, user, logout, isLoading } = useAuth();
   const router = useRouter();
 
-  // ALL hooks called unconditionally
+  useEffect(() => {
+    if (!isLoading && role !== "consumer") router.replace("/login");
+  }, [isLoading, role, router]);
+
+  if (isLoading || !user || role !== "consumer") return null;
+  return <HouseholdApp key={user.id} user={user} onLogout={logout} />;
+}
+
+function HouseholdApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const {
     connected,
+    connectionNonce,
+    snapshotLive,
     gridState,
     pushedAlerts,
-    esp32Connected,
-    authFailed,
+    gateway,
+    status,
     resetNonce,
-    // Answers this household gave on another device, echoed back through the gateway.
+    // Answers this household gave, here or on another device, echoed back through the gateway.
     remoteDecisions,
-  } = useGridWebSocket({
-    clientType: "consumer",
-    maxAlerts: 100,
-  });
+  } = useGridWebSocket({ clientType: "consumer", maxAlerts: 100 });
   const notifications = useAlertNotifications();
-
-  // The socket was rejected and could not be refreshed — this household was suspended or deleted
-  // while the app was open.
-  useEffect(() => {
-    if (authFailed) router.replace("/login");
-  }, [authFailed, router]);
+  // Follows the phone's light and dark setting while the app stays open.
+  useTheme();
 
   const [tab, setTab] = useState<Tab>("alerts");
   const [noticeDismissed, setNoticeDismissed] = useState(false);
+  const { taps, answer } = useAnswers(user.id, resetNonce);
 
-  // The only state this page owns is the user's own answers, keyed by alert.
-  const [decisions, setDecisions] = useState<Record<string, Decision>>({});
-
-  // Alerts restored from the server on load, plus the answers this household already gave them.
-  const [restored, setRestored] = useState<DSMAlert[]>([]);
-  const [restoredDecisions, setRestoredDecisions] = useState<Record<string, Decision>>({});
-
-  // The server's own tally of what this household saved, with the speed and streak bonuses already
-  // applied.
-  const [savings, setSavings] = useState<SavingsSummary | null>(null);
-  const [savingsNonce, setSavingsNonce] = useState(0);
-  // An answer from another device changes this household's totals, so the server's figures have to
-  // be pulled again — the same reasoning as `savingsNonce` after answering here.
-  const [model, setModel] = useState<IncentiveModel | null>(null);
-
-  const [nonceSeen, setNonceSeen] = useState(resetNonce);
-  if (resetNonce !== nonceSeen) {
-    setNonceSeen(resetNonce);
-    setDecisions({});
-    // Restored history has to go too.
-    setRestored([]);
-    setRestoredDecisions({});
-    // Savings are per-alert state and die with the alerts.
-    setSavings(null);
-  }
-
-  // Rehydrate on mount.
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let cancelled = false;
-
-    apiGetMyAlertHistory()
-      .then((rows) => {
-        if (cancelled) return;
-        const answers: Record<string, Decision> = {};
-        for (const row of rows) {
-          if (row.my_response !== null && row.my_response !== undefined) {
-            answers[row.alert_id + row.tick] = {
-              action: row.my_response ? "accepted" : "declined",
-              // triggered_at last because it is the only one guaranteed set — pushed_at is null on
-              // an alert nobody pushed, though a row with a my_response will always have been
-              // delivered.
-              actionAt: row.delivered_at ?? row.pushed_at ?? row.triggered_at,
-            };
-          }
-        }
-        setRestored(rows.map(fromPersisted));
-        setRestoredDecisions(answers);
-      })
-      .catch(() => {
-        // History is a convenience; a live socket is the actual product.
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated]);
-
-  // Savings, refetched whenever this household answers something.
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let cancelled = false;
-    apiGetMySavings()
-      .then((s) => {
-        if (!cancelled) setSavings(s);
-      })
-      .catch(() => {
-        // A missing total is not a reason to hide the alerts.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated, savingsNonce, resetNonce, remoteDecisions]);
-
-  // The model, once.
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    let cancelled = false;
-    apiGetIncentiveModel()
-      .then((m) => {
-        if (!cancelled) setModel(m);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [isAuthenticated]);
-
-  // Live arrivals first, then anything from history not already present.
-  const liveKeys = new Set(pushedAlerts.map((a) => a.id + a.tick));
-  const feed: DSMAlert[] = [
-    ...pushedAlerts,
-    ...restored.filter((a) => !liveKeys.has(a.id + a.tick)),
-  ];
-
-  const alertLog: AlertLogEntry[] = feed.map((alert) => {
-    // Three sources, most immediate first.
-    const key = alert.id + alert.tick;
-    const remote = remoteDecisions[alert.id];
-    const remoteDecision: Decision | undefined = remote
-      ? { action: remote.accepted ? "accepted" : "declined", actionAt: remote.respondedAt }
-      : undefined;
-    const local = decisions[key];
-    // A local answer still in flight is confirmed by an echo of the same answer; until then it is
-    // only a tap.
-    const confirmed =
-      local?.delivery === "sending" && remoteDecision?.action === local.action ? remoteDecision : undefined;
-    const decision = confirmed ?? local ?? remoteDecision ?? restoredDecisions[key];
-
-    if (decision?.delivery === "failed") {
-      // The answer reached nobody.
-      return { alert, action: "pending", delivery: "failed", failedAction: decision.action };
+  // Everything stored is refetched when the socket opens, because nothing sent while it was down is
+  // replayed, and a reset empties all of it.
+  const history = useFetched(`alerts|${resetNonce}`, connectionNonce, async (signal) => {
+    const settleLive = snapshotLive();
+    const rows = await apiGetMyAlertHistory();
+    const loadedAt = Date.now();
+    if (!signal.aborted) settleLive();
+    const answers: Record<string, Answer> = {};
+    for (const row of rows) {
+      if (row.my_response != null) answers[row.alert_id] = row.my_response ? "accepted" : "declined";
     }
-    return {
-      alert,
-      action: decision?.action ?? "pending",
-      actionAt: decision?.actionAt,
-      delivery: decision?.delivery,
-    };
+    return { alerts: rows.map((row) => fromPersisted(row, loadedAt)), answers };
   });
+  const answered = Object.values(remoteDecisions)
+    .map((d) => d.respondedAt)
+    .join();
+  const savingsLoad = useFetched(`savings|${resetNonce}`, `${connectionNonce}|${answered}`, apiGetMySavings);
+  // Without the model only the speed and streak hints go missing, so its failure is not reported.
+  const model = useFetched("model", 0, apiGetIncentiveModel).data;
 
-  // Composite id of the most recent alert already announced.
-  const lastAnnouncedRef = useRef<string | null>(null);
+  // A stored row wins over the live copy: it carries the delivery time the server judges by.
+  const stored = history.data?.alerts ?? [];
+  const storedKeys = new Set(stored.map(alertKey));
+  const feed = [...pushedAlerts.filter((a) => !storedKeys.has(alertKey(a))), ...stored];
+
+  const now = useNow((at) => nextChange(feed, taps, model, at));
+
+  const cards = feed.map((alert) => {
+    const remote = remoteDecisions[alert.id];
+    const recorded: Answer | undefined = remote
+      ? remote.accepted
+        ? "accepted"
+        : "declined"
+      : history.data?.answers[alert.id];
+    return { alert, state: cardState(alert, taps[alertKey(alert)], recorded, now) };
+  });
+  const waiting = cards.filter((c) => needsAnswer(c.state)).length;
+
+  // Announce arrivals: every one of them, though a burst makes one sound.
+  const announcedRef = useRef(new Set<string>());
   const { notify } = notifications;
-
-  // Announce arrivals.
   useEffect(() => {
-    const newest = pushedAlerts[0];
-    if (!newest) return;
-
-    const key = newest.id + newest.tick;
-    if (key === lastAnnouncedRef.current) return;
-    lastAnnouncedRef.current = key;
-
+    const fresh = pushedAlerts.filter((a) => !announcedRef.current.has(alertKey(a)));
+    if (fresh.length === 0) return;
+    for (const alert of fresh) {
+      announcedRef.current.add(alertKey(alert));
+      notify(alert);
+    }
     playAlertSound(660, 200);
-    notify(newest);
   }, [pushedAlerts, notify]);
 
-  // Read by the delivery timeout, which outlives the render it was set in.
-  const remoteRef = useRef(remoteDecisions);
-  useEffect(() => {
-    remoteRef.current = remoteDecisions;
-  }, [remoteDecisions]);
-
-  /** Answer an alert. */
-  const settle = useCallback(async (alert: DSMAlert, action: "accepted" | "declined") => {
-    const key = alert.id + alert.tick;
-    const mark = (delivery: Decision["delivery"]) =>
-      setDecisions((prev) =>
-        // Only touch the answer this call made: a second tap supersedes it.
-        prev[key]?.action === action && prev[key]?.delivery === "sending"
-          ? { ...prev, [key]: { ...prev[key], delivery } }
-          : prev,
-      );
-
-    setDecisions((prev) => ({
-      ...prev,
-      [key]: { action, actionAt: new Date().toISOString(), delivery: "sending" },
-    }));
-
-    let relayed = false;
-    try {
-      relayed = (await apiRespondToAlert(alert.id, action === "accepted")).esp32_connected;
-    } catch (err) {
-      console.error("Respond failed:", err);
-    }
-    if (!relayed) {
-      mark("failed");
-      return;
-    }
-    // Handed to the gateway.
-    setTimeout(() => {
-      const echoed = remoteRef.current[alert.id];
-      if (echoed && (echoed.accepted ? "accepted" : "declined") === action) return;
-      mark("failed");
-    }, DELIVERY_GRACE_MS);
-    setSavingsNonce((n) => n + 1);
-  }, []);
-
-  const verdict = getVerdict(gridState);
-  const accepted = alertLog.filter((e) => e.action === "accepted");
-  const participatedCount = accepted.length;
-  const declinedCount = alertLog.filter((e) => e.action === "declined").length;
-  const pendingCount = alertLog.filter((e) => e.action === "pending").length;
-
-  // The server's figures where available, this tab's own estimate where not.
-  const creditTotal =
-    savings?.total_credit_idr ??
-    accepted.reduce((sum, e) => sum + estimatedCredit(e.alert), 0);
-  const kwhTotal =
-    savings?.total_kwh ?? accepted.reduce((sum, e) => sum + shedKwh(e.alert), 0);
-  const speedBonus = topSpeedBonus(model);
-  // What fraction of what was asked for this household actually shifted, and the streak they are
-  // on.
+  const savings = savingsLoad.data;
+  const verdict = getVerdict(gridState, connected);
   const captured = capturedFraction(savings);
+  const speedBonus = model?.response_bonus_tiers[0];
   const streak = savings?.current_streak ?? 0;
   const streakMultiplier = savings?.streak_multiplier ?? 1;
 
-  // Auth guard
-  useEffect(() => {
-    if (!isLoading && (!isAuthenticated || role !== "consumer")) {
-      router.push("/login");
-    }
-  }, [isLoading, isAuthenticated, role, router]);
-
-  if (isLoading || !isAuthenticated || role !== "consumer") {
-    return null;
-  }
-
   const p = gridState?.parameters;
   const m = gridState?.measurements;
-
   // The household's own draw, charged at the live rate.
   const costPerHour = p && m ? m.global_active_power * p.retail_price_idr : null;
+  const halted = status?.phase === "paused" || status?.phase === "finished";
+
+  const notificationNotice = !noticeDismissed && (
+    <NotificationNotice {...notifications} onDismiss={() => setNoticeDismissed(true)} />
+  );
 
   return (
     <div className="ds-app">
-      {/*
-          ── App bar ── Two badges, because there are two independent paths here and they fail
-          separately: readings come straight from the backend, alerts only arrive via the ESP32
-          gateway.
-      */}
+      {/* Two badges, because readings come straight from the server and alerts only through the
+          gateway, and the two fail separately. */}
       <header className="ds-app__top">
         <div className="ds-app__brandrow">
           <BrinEmblem size={30} />
@@ -346,84 +160,72 @@ export default function ConsumerApp() {
             <span>Energy assistant</span>
           </div>
         </div>
-        <div className="ds-header__aside">
-          <span
-            className={`ds-badge ${connected ? "ds-badge--live" : "ds-badge--offline"}`}
-            title="Live grid readings, streamed from the backend"
-          >
-            <span className="ds-dot" />
+        <button className="ds-btn ds-btn--sm" onClick={onLogout}>
+          Sign out
+        </button>
+        <div className="ds-app__links">
+          <span className="ds-app__link">
             Readings
+            <ReadingsBadge connected={connected} everConnected={connectionNonce > 0} />
           </span>
-          <span
-            className={`ds-badge ${esp32Connected ? "ds-badge--live" : "ds-badge--offline"}`}
-            title="Alerts reach this phone only through the ESP32 gateway"
-          >
-            <span className="ds-dot" />
-            Alerts
+          <span className="ds-app__link">
+            Alert gateway
+            <GatewayBadge gateway={gateway} />
           </span>
-          <button className="ds-btn ds-btn--sm" onClick={logout}>
-            Exit
-          </button>
         </div>
       </header>
 
+      <div className="ds-visually-hidden" role="status">
+        <Announcement cards={cards} />
+      </div>
+
       <main className="ds-app__body">
-        {/* ── Alerts ── */}
+        <LinkNotice gateway={gateway} lost={!connected && connectionNonce > 0} />
+
         {tab === "alerts" && (
           <>
-            {/* The state the fail-closed design actually produces, said out loud. */}
-            {!esp32Connected && (
-              <div className="ds-notice ds-notice--warn">
-                <div className="ds-notice__body">
-                  <strong>Alerts can&rsquo;t reach you right now.</strong> The gateway that
-                  carries them is offline. Your grid readings below are still live — they come
-                  by a different route.
-                </div>
-              </div>
-            )}
-
-            <NotificationNotice
-              support={notifications.support}
-              permission={notifications.permission}
-              onRequest={notifications.request}
-              dismissed={noticeDismissed}
-              onDismiss={() => setNoticeDismissed(true)}
-            />
-
-            <div className="ds-title">
+            <h1 className="ds-title">
               Your alerts
-              <span className="ds-title__meta">
-                {alertLog.length} total · {pendingCount} waiting on you
-              </span>
-            </div>
+              {cards.length > 0 && (
+                <span className="ds-title__meta">
+                  {cards.length} total · {waiting} waiting on you
+                </span>
+              )}
+            </h1>
 
-            {alertLog.length === 0 ? (
+            <LoadError what="your earlier alerts" from={history} />
+
+            {cards.map(({ alert, state }, i) => (
+              <Fragment key={alertKey(alert)}>
+                <AlertCard
+                  alert={alert}
+                  state={state}
+                  speedBonus={speedBonusLeft(alert, model, now)}
+                  now={now}
+                  onAnswer={answer}
+                />
+                {/* Under the newest alert, so it never pushes that one's buttons off the screen. */}
+                {i === 0 && notificationNotice}
+              </Fragment>
+            ))}
+
+            {cards.length === 0 && notificationNotice}
+            {cards.length === 0 && history.loading && (
+              <div className="ds-skeleton ds-skeleton--card" role="status" aria-label="Loading your alerts" />
+            )}
+            {cards.length === 0 && history.data && !history.error && (
               <div className="ds-card ds-empty">
                 <strong>Nothing to decide yet</strong>
-                Alerts pushed by your grid operator will appear here.
+                Alerts sent by your grid operator will appear here.
               </div>
-            ) : (
-              alertLog.map((entry) => (
-                // Keyed by the alert's own identity, NOT the array index.
-                <AlertCard
-                  key={entry.alert.id + entry.alert.tick}
-                  entry={entry}
-                  speedBonus={speedBonus}
-                  onSettle={settle}
-                />
-              ))
             )}
           </>
         )}
 
-        {/*
-            ── Now ── Household-first: the decision, then this house's own usage and what it is
-            costing.
-        */}
         {tab === "now" && (
           <>
             <div className={`ds-verdict ds-verdict--${verdict.level}`}>
-              <div className="ds-verdict__headline">{verdict.headline}</div>
+              <h1 className="ds-verdict__headline">{verdict.headline}</h1>
               <div className="ds-verdict__detail">{verdict.detail}</div>
               {/* Why. */}
               {verdict.cause && (
@@ -431,14 +233,15 @@ export default function ConsumerApp() {
               )}
             </div>
 
+            {halted && connected && (
+              <Notice tone="pending" title={status.phase === "paused" ? "The simulation is paused" : "The simulation has ended"}>
+                Readings have stopped at the last one shown here.
+              </Notice>
+            )}
+
             {/* Draw, rate and what the two multiply out to, in one panel. */}
-            {/*
-                Titled "Your usage", not "Right now" — the verdict block directly above already
-                carries that label, and two identical headings stacked read as one section broken in
-                half.
-            */}
             <div className="ds-card ds-card--pad-sm ds-stack">
-              <div className="ds-title">Your usage</div>
+              <h2 className="ds-title">Your usage</h2>
               <div className="ds-grid ds-grid--pair">
                 <Metric
                   label="You're using"
@@ -458,8 +261,8 @@ export default function ConsumerApp() {
                   you keep going at this rate.
                 </p>
               )}
-              {p?.price_spike_triggered && (
-                <Notice tone="pending" title="Price spike active.">
+              {connected && p?.price_spike_triggered && (
+                <Notice tone="pending" title="Price spike active">
                   Deferring heavy usage now saves the most.
                 </Notice>
               )}
@@ -501,22 +304,32 @@ export default function ConsumerApp() {
           </>
         )}
 
-        {/* ── Savings ── */}
         {tab === "savings" && (
           <>
+            <LoadError what="your savings" from={savingsLoad} />
+
             {/* Energy first, money second. */}
             <div className="ds-card ds-stack">
-              <div className="ds-title">Energy you helped shift</div>
+              <h1 className="ds-title">Energy you helped shift</h1>
               <div className="ds-metric ds-metric--hero">
-                <span className="ds-metric__value">{kwh(kwhTotal)} kWh</span>
+                <span className="ds-metric__value">{savings ? `${kwh(savings.total_kwh)} kWh` : "—"}</span>
                 <span className="ds-metric__sub">
-                  worth about <strong>Rp {idr(creditTotal)}</strong> in bill credit
+                  {savings ? (
+                    <>
+                      worth about <strong>Rp {idr(savings.total_credit_idr)}</strong> in bill credit
+                    </>
+                  ) : savingsLoad.loading ? (
+                    "Loading your total…"
+                  ) : (
+                    "Not available right now"
+                  )}
                 </span>
               </div>
               {/* How much of what was actually asked for. */}
               {captured !== null && savings && (
                 <div>
-                  <div className="ds-progress">
+                  {/* The figures are written out below it. */}
+                  <div className="ds-progress" aria-hidden="true">
                     <div
                       className="ds-progress__fill"
                       style={{ width: `${captured * 100}%` }}
@@ -538,13 +351,13 @@ export default function ConsumerApp() {
                 <div className="ds-group__row">
                   <span className="ds-group__label">Alerts you answered</span>
                   <span className="ds-group__value">
-                    {participatedCount} accepted · {declinedCount} declined
+                    {savings ? `${savings.accepted_count} accepted · ${savings.declined_count} declined` : "—"}
                   </span>
                 </div>
-                {pendingCount > 0 && (
+                {waiting > 0 && (
                   <div className="ds-group__row">
                     <span className="ds-group__label">Still waiting on you</span>
-                    <span className="ds-group__value">{pendingCount}</span>
+                    <span className="ds-group__value">{waiting}</span>
                   </div>
                 )}
                 {streak > 1 && (
@@ -560,8 +373,10 @@ export default function ConsumerApp() {
 
             {/* Where it came from, by grid condition. */}
             <div className="ds-card ds-card--pad-sm">
-              <div className="ds-title">Where it came from</div>
-              {!savings || savings.by_parameter.length === 0 ? (
+              <h2 className="ds-title">Where it came from</h2>
+              {!savings ? (
+                <p className="ds-muted">{savingsLoad.loading ? "Loading…" : "Not available right now."}</p>
+              ) : savings.by_parameter.length === 0 ? (
                 <div className="ds-empty">
                   <strong>Nothing yet</strong>
                   Accept an alert and the energy you shift shows up here.
@@ -626,28 +441,30 @@ export default function ConsumerApp() {
 
         {gridState && (
           <div className="ds-app__foot">
-            {gridState.timestamp} · tick {gridState.tick.toLocaleString()}
+            Simulated time {gridState.timestamp}, minute {gridState.tick.toLocaleString()}
           </div>
         )}
       </main>
 
-      {/* ── Bottom tab bar ── */}
-      <nav className="ds-tabbar" role="tablist" aria-label="Sections">
+      <nav className="ds-tabbar" aria-label="Sections">
         {TABS.map((t) => (
           <button
             key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
+            aria-current={tab === t.id ? "page" : undefined}
             className="ds-tab"
-            onClick={() => setTab(t.id)}
+            onClick={() => {
+              setTab(t.id);
+              window.scrollTo(0, 0);
+            }}
           >
             <span className="ds-tab__mark">
               <Icon name={t.icon} size={22} />
             </span>
             {t.label}
-            {t.id === "alerts" && pendingCount > 0 && (
-              <span className="ds-tab__badge" aria-label={`${pendingCount} waiting`}>
-                {pendingCount}
+            {t.id === "alerts" && waiting > 0 && (
+              <span className="ds-tab__badge">
+                {waiting}
+                <span className="ds-visually-hidden"> waiting on you</span>
               </span>
             )}
           </button>
@@ -657,223 +474,39 @@ export default function ConsumerApp() {
   );
 }
 
-/* ── Pieces ─────────────────────────────────────────────────────────── */
-
-/**
- * One alert, stating the commitment before asking for a decision — the old "Participate / Opt Out"
- * buttons never said what participating meant.
- */
-function AlertCard({
-  entry,
-  speedBonus,
-  onSettle,
-}: {
-  entry: AlertLogEntry;
-  /** Best speed tier still on offer, from GET /api/incentives. */
-  speedBonus: { multiplier: number; label: string } | null;
-  onSettle: (alert: DSMAlert, action: "accepted" | "declined") => void;
-}) {
-  const alert = entry.alert;
-  const isPending = entry.action === "pending";
-  const ask = PARAMETER_ASKS[alert.parameter] ?? DEFAULT_PARAMETER_ASK;
-  // The floor: rate × shed, no multipliers.
-  const credit = estimatedCredit(alert);
-  const shed = shedKwh(alert);
-  const throttle = throttleLine(alert);
-
-  return (
-    <div className={`ds-alert ds-alert--${alert.severity}`}>
-      <div className="ds-alert__strip">
-        <span className="ds-alert__sev">{alert.severity}</span>
-        <span className="ds-alert__time">{alert.timestamp}</span>
-      </div>
-      <div className="ds-alert__body">
-        <div className="ds-alert__head">
-          <div className="ds-flex-1">
-            <div className="ds-alert__title">{alert.title}</div>
-            <div className="ds-alert__msg">{alert.message}</div>
-          </div>
-          {!isPending && entry.delivery === "sending" && (
-            <span className="ds-badge ds-badge--sending">Sending…</span>
-          )}
-          {!isPending && entry.delivery !== "sending" && (
-            <span
-              className={`ds-badge ${entry.action === "accepted" ? "ds-badge--accepted" : "ds-badge--declined"}`}
-            >
-              {entry.action === "accepted" ? "Accepted" : "Declined"}
-            </span>
-          )}
-        </div>
-
-        {isPending ? (
-          <>
-            {entry.delivery === "failed" && (
-              <Notice tone="error" title="Your answer didn't reach the operator">
-                The gateway didn&rsquo;t pass on your{" "}
-                {entry.failedAction === "declined" ? "decline" : "accept"}. Check the
-                gateway light at the top, then answer again.
-              </Notice>
-            )}
-            <div className="ds-sheet">
-              <div className="ds-sheet__row">
-                <span className="ds-sheet__label">You do</span>
-                <span className="ds-sheet__value">{ask}</span>
-              </div>
-              {/* The same ask as a setpoint, which is what the upcoming throttle will hold. */}
-              {throttle && (
-                <div className="ds-sheet__row">
-                  <span className="ds-sheet__label">Roughly</span>
-                  <span className="ds-sheet__value">{throttle}</span>
-                </div>
-              )}
-              <div className="ds-sheet__row">
-                <span className="ds-sheet__label">If accept</span>
-                <span className="ds-sheet__value">
-                  {credit > 0
-                    ? `Earn at least Rp ${idr(credit)} in bill credit (est. for ${kwh(shed)} kWh shifted).`
-                    : "You help stabilise the grid. No bill credit applies to this alert."}
-                </span>
-              </div>
-              {/* The reason to answer *now* rather than later, stated before the buttons. */}
-              {credit > 0 && speedBonus && (
-                <div className="ds-sheet__row">
-                  <span className="ds-sheet__label">If quick</span>
-                  <span className="ds-sheet__value">
-                    Answer {speedBonus.label} and it&rsquo;s worth{" "}
-                    {multiplier(speedBonus.multiplier)} — about Rp{" "}
-                    {idr(credit * speedBonus.multiplier)}.
-                  </span>
-                </div>
-              )}
-              <div className="ds-sheet__row">
-                <span className="ds-sheet__label">If decline</span>
-                <span className="ds-sheet__value">
-                  Nothing changes — keep using power as normal at the standard rate.
-                </span>
-              </div>
-              {alert.incentive && <div className="ds-sheet__note">{alert.incentive}</div>}
-            </div>
-            <div className="ds-alert__actions">
-              <button
-                className="ds-btn ds-btn--accept ds-flex-1"
-                onClick={() => onSettle(alert, "accepted")}
-              >
-                Accept &mdash; Reduce Usage
-              </button>
-              <button className="ds-btn" onClick={() => onSettle(alert, "declined")}>
-                Decline
-              </button>
-            </div>
-          </>
-        ) : (
-          <div
-            className={`ds-outcome ${entry.action === "declined" ? "ds-outcome--declined" : ""}`}
-          >
-            {entry.action === "accepted" ? (
-              <>
-                <strong>You accepted.</strong> You agreed to{" "}
-                {ask.charAt(0).toLowerCase() + ask.slice(1)}
-                {credit > 0 ? ` About ${kwh(shed)} kWh shifted, from Rp ${idr(credit)}.` : ""}
-              </>
-            ) : (
-              <>
-                <strong>You declined.</strong> No action was taken and no credit was earned
-                — you continue at the standard rate.
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Explains why notifications are or aren't available, rather than silently doing nothing. */
-function NotificationNotice({
-  support,
-  permission,
-  onRequest,
-  dismissed,
-  onDismiss,
-}: {
-  support: ReturnType<typeof useAlertNotifications>["support"];
-  permission: NotificationPermission;
-  onRequest: () => Promise<void>;
-  dismissed: boolean;
-  onDismiss: () => void;
-}) {
-  if (dismissed) return null;
-
-  if (support === "insecure") {
+/** Says when alerts and answers cannot get through, or get through without a real board. */
+function LinkNotice({ gateway, lost }: { gateway: GatewayState; lost: boolean }) {
+  if (lost) {
     return (
-      <div className="ds-notice">
-        <div className="ds-notice__body">
-          <strong>Notifications need HTTPS.</strong> This page is served over plain HTTP,
-          so your browser blocks them. Alerts still arrive here live with a sound while the
-          app is open.
-        </div>
-        <button className="ds-notice__dismiss" onClick={onDismiss} aria-label="Dismiss">
-          ✕
-        </button>
-      </div>
-    );
-  }
-
-  if (support === "unsupported") {
-    return (
-      <div className="ds-notice">
-        <div className="ds-notice__body">
-          This browser has no notification support. Alerts still arrive here live with a
-          sound while the app is open.
-        </div>
-        <button className="ds-notice__dismiss" onClick={onDismiss} aria-label="Dismiss">
-          ✕
-        </button>
-      </div>
-    );
-  }
-
-  if (permission === "denied") {
-    return (
-      <div className="ds-notice">
-        <div className="ds-notice__body">
-          Notifications are blocked for this site. Re-enable them in your browser&rsquo;s
-          site settings if you want alerts while the app is in the background.
-        </div>
-        <button className="ds-notice__dismiss" onClick={onDismiss} aria-label="Dismiss">
-          ✕
-        </button>
-      </div>
-    );
-  }
-
-  if (permission === "default") {
-    return (
-      <Notice
-        tone="pending"
-        title="Get alerted when the grid needs you."
-        onDismiss={onDismiss}
-      >
-        Notifications appear while this app is open or in the background.
-        <span className="ds-actions">
-          <button className="ds-btn ds-btn--sm" onClick={onRequest}>
-            Enable notifications
-          </button>
-        </span>
+      <Notice tone="error" title="This device has lost the server">
+        Trying again. Until it is back, new alerts can&rsquo;t reach you and answers can&rsquo;t be sent.
       </Notice>
     );
   }
+  if (gateway === "down") {
+    return (
+      <Notice tone="pending" title="Alerts can&rsquo;t reach you right now">
+        The gateway that carries alerts and answers is offline. Your grid readings come by a different route and are
+        not affected.
+      </Notice>
+    );
+  }
+  if (gateway === "simulated") {
+    return (
+      // Short, because it sits above every alert for as long as the simulation runs.
+      <Notice>The gateway is simulated: answers count as usual, but no equipment is switched.</Notice>
+    );
+  }
+  return null;
+}
 
-  // Granted.
+/** Tells a screen reader about new alerts from any tab. Each card announces its own answer. */
+function Announcement({ cards }: { cards: { alert: DSMAlert; state: CardState }[] }) {
+  const waiting = cards.filter((c) => needsAnswer(c.state));
+  if (waiting.length === 0) return null;
   return (
-    <div className="ds-notice ds-install-hint">
-      <div className="ds-notice__body">
-        <strong>Notifications on.</strong> Install this app from your browser&rsquo;s Share
-        menu (&ldquo;Add to Home Screen&rdquo;) to get alerts without keeping a tab open.
-      </div>
-      <button className="ds-notice__dismiss" onClick={onDismiss} aria-label="Dismiss">
-        ✕
-      </button>
-    </div>
+    <>
+      {waiting.length} {waiting.length === 1 ? "alert is" : "alerts are"} waiting on you. Newest: {plainTitle(waiting[0].alert.title)}
+    </>
   );
 }

@@ -60,6 +60,16 @@ textarea {
   border-radius: var(--r-sm);
 }
 
+/* Read aloud, not drawn. */
+.ds-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 ::selection {
   background: var(--accent-soft);
   color: var(--text);

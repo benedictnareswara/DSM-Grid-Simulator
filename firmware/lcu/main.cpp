@@ -1,6 +1,4 @@
-// ============================================================ LCU — ESP-NOW POWER CONTROLLER
-// ============================================================
-// ------------------------------------------------------------
+// LCU (load control unit): runs the load at the level the gateway commands, for the commanded time.
 
 #include <Arduino.h>
 #include <dimmable_light.h>
@@ -8,57 +6,60 @@
 // WIFI_SSID, WIFI_PASSWORD, GATEWAY_MAC_BYTES, GATEWAY_MAC_SET and RATED_POWER_W, generated from
 // .env at build time.
 #include "dsm_settings.h"
-#include <math.h>
 
 #include <WiFi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <math.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 
-// ============================================================ HARDWARE SETTINGS
-// ============================================================
+#include "dsm_protocol.h"
+#include "event_window.h"
+#include "power_level.h"
+
+// ── Hardware settings ──────────────────────────────────────────────────────────
 
 constexpr int SYNC_PIN = 34;
 constexpr int THYRISTOR_PIN = 14;
 
 DimmableLight light(THYRISTOR_PIN);
 
-// ============================================================ POWER / SYSTEM SETTINGS
-// ============================================================
+// ── Power calibration ──────────────────────────────────────────────────────────
 
 // Nameplate rating: RATED_POWER_W, from LCU_CAPACITY_W in .env (default 3000).
 constexpr float MEASURED_FULL_POWER_W = 2810.0f;
 constexpr float AC_FREQUENCY_HZ = 50.0f;
-
-constexpr float HALF_CYCLE_US =
-    1000000.0f /
-    (2.0f * AC_FREQUENCY_HZ);
 constexpr float HARDWARE_DELAY_OFFSET_US = 1140.0f;
 
-// ============================================================ ESP-NOW MESSAGE CONTRACT
-// ============================================================
-
-#include "dsm_protocol.h"
+constexpr LoadCalibration CALIBRATION = {
+    RATED_POWER_W,
+    MEASURED_FULL_POWER_W,
+    1000000.0f / (2.0f * AC_FREQUENCY_HZ),
+    HARDWARE_DELAY_OFFSET_US,
+};
 
 static const uint8_t BCAST_MAC[6] =
     {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
-// ============================================================ WHO MAY COMMAND THIS BOARD
-// ============================================================
+// ── Who may command this board ─────────────────────────────────────────────────
 
 static const uint8_t ALLOWED_GATEWAY[6] = {GATEWAY_MAC_BYTES};
 
-volatile bool   rejectedPending = false;
-volatile uint8_t rejectedMac[6] = {0};
+// ── State ──────────────────────────────────────────────────────────────────────
 
-// ============================================================ STATE
-// ============================================================
+struct CommandFrame {
+  uint8_t      mac[6];
+  PowerCommand command;
+};
 
-PowerCommand receivedCommand;
-bool commandActive = false;
-unsigned long commandStartTime = 0;
+// Handed from the receive callback (Wi-Fi task) to loop() whole, so a command arriving mid-window
+// can't change the one that's running or be read half-written. Each holds one: for commands the
+// newest wins, for rejected MACs the oldest unreported one.
+QueueHandle_t commands = nullptr;
+QueueHandle_t rejected = nullptr;
 
-// Work handed from the receive callback to loop().
-volatile bool commandPending = false;
+EventWindow window;
 
 // Whoever actually sent the last command.
 uint8_t lastSender[6] = {0};
@@ -66,136 +67,35 @@ bool    senderKnown   = false;
 
 unsigned long lastBeaconMs = 0;
 
-// ============================================================ PHASE CONTROL EQUATION
-// ============================================================
-
-float powerFractionFromAlpha(float alpha)
-{
-  return
-      1.0f - alpha / PI + sinf(2.0f * alpha) / (2.0f * PI);
-}
-
-// ============================================================ FIND FIRING ANGLE
-// ============================================================
-
-float findFiringAngle(float powerFraction)
-{
-  if(powerFraction >= 1.0f)
-    return 0.0f;
-  if(powerFraction <= 0.0f)
-    return PI;
-
-  float low = 0.0f;
-  float high = PI;
-
-  for(int i=0;i<40;i++)
-  {
-    float alpha =
-        0.5f*(low+high);
-    float calculatedPower =
-        powerFractionFromAlpha(alpha);
-
-    if(calculatedPower > powerFraction)
-    {
-      low = alpha;
-    }
-    else
-    {
-      high = alpha;
-    }
-  }
-
-  return
-      0.5f*(low+high);
-}
-
-// ============================================================ SET POWER PERCENTAGE
-// ============================================================
+// ── Set the run level ──────────────────────────────────────────────────────────
 
 void setPowerPercent(float percent)
 {
-  if(percent <= 0.0f)
+  LoadDrive drive = driveForPercent(percent, CALIBRATION);
+  light.setBrightness(drive.brightness);
+
+  if (percent <= 0.0f)
   {
-    light.setBrightness(0);
     Serial.println("LOAD OFF");
     return;
   }
-
-  if(percent > 100.0f)
-      percent = 100.0f;
-
-  float targetPowerW =
-      RATED_POWER_W * percent / 100.0f;
-
-  if(targetPowerW >= MEASURED_FULL_POWER_W)
+  if (drive.brightness == 255 && drive.alphaRad == 0.0f)
   {
-    light.setBrightness(255);
-    Serial.println(
-        "FULL POWER"
-    );
+    Serial.println("FULL POWER");
     return;
   }
-
-  float powerFraction =
-      targetPowerW / MEASURED_FULL_POWER_W;
-
-  float alphaRad =
-      findFiringAngle(powerFraction);
-
-  float alphaDeg =
-      alphaRad * 180.0f / PI;
-
-  float requiredActualDelayUs =
-      alphaRad / PI * HALF_CYCLE_US;
-
-  float libraryDelayUs =
-      requiredActualDelayUs - HARDWARE_DELAY_OFFSET_US;
-
-  if (libraryDelayUs < 0.0f)
-    libraryDelayUs = 0.0f;
-
-  if (libraryDelayUs > HALF_CYCLE_US)
-    libraryDelayUs = HALF_CYCLE_US;
-
-  float brightnessFloat =
-      255.0f * (1.0f - libraryDelayUs / HALF_CYCLE_US);
-
-  int brightness =
-      (int)roundf(brightnessFloat);
-
-  brightness =
-      constrain(brightness, 0, 255);
-
-  light.setBrightness(brightness);
 
   Serial.println();
   Serial.println("============================");
 
-  Serial.printf(
-      "Power request : %.1f %%\n",
-      percent
-  );
-
-  Serial.printf(
-      "Target power  : %.0f W\n",
-      targetPowerW
-  );
-
-  Serial.printf(
-      "Alpha         : %.2f deg\n",
-      alphaDeg
-  );
-
-  Serial.printf(
-      "Brightness    : %d /255\n",
-      brightness
-  );
-
+  Serial.printf("Power request : %.1f %%\n", percent);
+  Serial.printf("Target power  : %.0f W\n", drive.targetW);
+  Serial.printf("Alpha         : %.2f deg\n", drive.alphaRad * 180.0f / PI);
+  Serial.printf("Brightness    : %d /255\n", drive.brightness);
   Serial.println("============================");
 }
 
-// ============================================================ ESP-NOW RECEIVE CALLBACK
-// ============================================================
+// ── ESP-NOW receive callback ───────────────────────────────────────────────────
 
 #if ESP_IDF_VERSION_MAJOR >= 5
 void OnDataRecv(const esp_now_recv_info_t *info,
@@ -216,22 +116,17 @@ void OnDataRecv(const uint8_t *mac,
   if (GATEWAY_MAC_SET && memcmp(mac, ALLOWED_GATEWAY, 6) != 0)
   {
     // Not our gateway. Reported from loop(), never acted on.
-    if (!rejectedPending)
-    {
-      memcpy((void *)rejectedMac, mac, 6);
-      rejectedPending = true;
-    }
+    xQueueSend(rejected, mac, 0);
     return;
   }
 
-  memcpy(&receivedCommand, incomingData, sizeof(receivedCommand));
-  memcpy(lastSender, mac, 6);
-  senderKnown = true;
-  commandPending = true;
+  CommandFrame frame;
+  memcpy(frame.mac, mac, 6);
+  memcpy(&frame.command, incomingData, sizeof(frame.command));
+  xQueueOverwrite(commands, &frame);
 }
 
-// ============================================================ FEEDBACK
-// ============================================================
+// ── Feedback ───────────────────────────────────────────────────────────────────
 
 void sendStatus(const char *text)
 {
@@ -257,8 +152,7 @@ void sendStatus(const char *text)
   Serial.printf("-> sent \"%s\"\n", text);
 }
 
-// ============================================================ HEARTBEAT
-// ============================================================
+// ── Heartbeat ──────────────────────────────────────────────────────────────────
 
 void beacon()
 {
@@ -273,11 +167,14 @@ void beacon()
   esp_now_send(BCAST_MAC, (uint8_t *)&hb, sizeof(hb));
 }
 
-// ============================================================ SETUP
-// ============================================================
+// ── Setup ──────────────────────────────────────────────────────────────────────
 
 void setup()
 {
+  // First, because loop() reads these even if the radio never comes up.
+  commands = xQueueCreate(1, sizeof(CommandFrame));
+  rejected = xQueueCreate(1, 6);
+
   Serial.begin(115200);
   delay(1000);
 
@@ -306,6 +203,9 @@ void setup()
 
   // ---- Wi-Fi: join the AP so we sit on its channel ----------
 
+  // An associated STA modem-sleeps between beacons and drops ESP-NOW frames that arrive while it is
+  // asleep. Set before joining, so it also holds when the join succeeds only after the wait below.
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("joining " WIFI_SSID);
@@ -327,9 +227,6 @@ void setup()
   }
   else
   {
-    // An associated STA modem-sleeps between beacons and drops ESP-NOW frames that arrive while it
-    // is asleep.
-    WiFi.setSleep(false);
     Serial.printf("joined, IP %s\n", WiFi.localIP().toString().c_str());
   }
 
@@ -359,52 +256,55 @@ void setup()
   Serial.println("LCU READY");
 }
 
-// ============================================================ LOOP
-// ============================================================
+// ── Loop ───────────────────────────────────────────────────────────────────────
+
+void startCommand(const CommandFrame &frame)
+{
+  // A garbled level has no safe reading, so leave the load and any running window alone.
+  if (!isfinite(frame.command.powerPercent))
+  {
+    Serial.println("IGNORED command: power level is not a number");
+    return;
+  }
+
+  memcpy(lastSender, frame.mac, 6);
+  senderKnown = true;
+
+  Serial.println();
+  Serial.println("NEW COMMAND RECEIVED");
+  Serial.printf("from %02X:%02X:%02X:%02X:%02X:%02X\n",
+                lastSender[0], lastSender[1], lastSender[2],
+                lastSender[3], lastSender[4], lastSender[5]);
+  Serial.printf("Power = %.1f %%\n", frame.command.powerPercent);
+  Serial.printf("Duration = %lu ms\n", (unsigned long)frame.command.duration_ms);
+
+  setPowerPercent(frame.command.powerPercent);
+  window.start(millis(), frame.command.duration_ms);
+
+  // Acknowledge receipt NOW, not when the event ends.
+  sendStatus("GOT");
+}
 
 void loop()
 {
-  if (rejectedPending)
+  uint8_t mac[6];
+  if (xQueueReceive(rejected, mac, 0))
   {
-    rejectedPending = false;
     Serial.printf(
         "REJECTED command from %02X:%02X:%02X:%02X:%02X:%02X (not GATEWAY_MAC in .env)\n",
-        rejectedMac[0], rejectedMac[1], rejectedMac[2],
-        rejectedMac[3], rejectedMac[4], rejectedMac[5]);
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   }
 
-  if (commandPending)
+  CommandFrame frame;
+  if (xQueueReceive(commands, &frame, 0))
+    startCommand(frame);
+
+  if (window.expired(millis()))
   {
-    commandPending = false;
-
-    Serial.println();
-    Serial.println("NEW COMMAND RECEIVED");
-    Serial.printf("from %02X:%02X:%02X:%02X:%02X:%02X\n",
-                  lastSender[0], lastSender[1], lastSender[2],
-                  lastSender[3], lastSender[4], lastSender[5]);
-    Serial.printf("Power = %.1f %%\n", receivedCommand.powerPercent);
-    Serial.printf("Duration = %lu ms\n", receivedCommand.duration_ms);
-
-    setPowerPercent(receivedCommand.powerPercent);
-
-    commandStartTime = millis();
-    commandActive = true;
-
-    // Acknowledge receipt NOW, not when the event ends.
-    sendStatus("GOT");
-  }
-
-  if (commandActive)
-  {
-    unsigned long elapsed = millis() - commandStartTime;
-
-    if (elapsed >= receivedCommand.duration_ms)
-    {
-      setPowerPercent(0);
-      commandActive = false;
-      Serial.println("COMMAND FINISHED");
-      sendStatus("DONE");
-    }
+    setPowerPercent(0);
+    window.stop();
+    Serial.println("COMMAND FINISHED");
+    sendStatus("DONE");
   }
 
   beacon();

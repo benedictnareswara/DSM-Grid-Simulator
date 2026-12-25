@@ -8,7 +8,7 @@
  *      `new Notification()` constructor, so alerts need this to appear.
  *
  * There is deliberately NO 'push' handler. Push would require VAPID keys and
- * a sender in the FastAPI backend, and would create a second path by which an
+ * a sender on the server, and would create a second path by which an
  * alert could reach a phone — the ESP32 broker is meant to be the only one.
  * See docs/ARCHITECTURE.md section 4.
  */

@@ -1,7 +1,7 @@
 /** `npm run setup`: writes .env, the only file you need to edit. */
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { parseEnv } from "node:util";
 
@@ -11,6 +11,12 @@ const nonInteractive = process.argv.includes("--yes") || !process.stdin.isTTY;
 const existing: Record<string, string> = existsSync(ENV_FILE)
   ? (parseEnv(readFileSync(ENV_FILE, "utf8")) as Record<string, string>)
   : {};
+
+// A file copied from .env.example holds public placeholders where these belong: generate over them.
+for (const key of ["JWT_SECRET", "GATEWAY_TOKEN"]) {
+  if (existing[key]?.startsWith("replace-with-")) delete existing[key];
+}
+if (existing.ADMIN_PASSWORD === "choose-a-password") delete existing.ADMIN_PASSWORD;
 
 const secret = (bytes: number) => randomBytes(bytes).toString("base64url");
 // Easy to type on a phone: no look-alike characters.
@@ -61,8 +67,8 @@ async function main() {
     LCU_MAC: lcuMac ? normaliseMac(lcuMac) : "",
     JWT_SECRET: existing.JWT_SECRET || secret(48),
     GATEWAY_TOKEN: existing.GATEWAY_TOKEN || secret(24),
-    ADMIN_USERNAME: process.env.ADMIN_USERNAME ?? existing.ADMIN_USERNAME ?? "admin",
-    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD ?? existing.ADMIN_PASSWORD ?? readablePassword(),
+    ADMIN_USERNAME: process.env.ADMIN_USERNAME || existing.ADMIN_USERNAME || "admin",
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || existing.ADMIN_PASSWORD || readablePassword(),
   };
 
   // Optional settings the user may have added by hand survive a re-run.
@@ -105,6 +111,8 @@ async function main() {
   ].join("\n");
 
   writeFileSync(ENV_FILE, out, { mode: 0o600 });
+  // `mode` only applies to a new file, and a copied one is usually readable by everyone.
+  chmodSync(ENV_FILE, 0o600);
 
   console.log(`\n✓ Wrote ${ENV_FILE}`);
   if (generatedAdminPassword) {

@@ -110,7 +110,7 @@
 
   /* Admin shell. The rail widths the sidebar and its main column share. */
   --rail-w: 248px;
-  --rail-w-collapsed: 68px;
+  --rail-w-collapsed: 88px;
 
   --font: var(--font-jakarta), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   /* Readings and headings: an instrument-face condensed grotesk. */

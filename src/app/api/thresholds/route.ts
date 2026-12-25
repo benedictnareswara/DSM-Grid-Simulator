@@ -4,13 +4,15 @@ import { recordAudit } from "@/server/audit";
 import { AUDIT } from "@/server/db/schema";
 import { clientIp, json, readBody, requireAdmin, route } from "@/server/http";
 
+// Every trip point is a positive quantity; zero or below would hold its gate permanently open or shut.
+const threshold = z.number().positive().nullish();
 const Body = z.object({
-  peak_load_ratio: z.number().nullish(),
-  freq_deviation_hz: z.number().nullish(),
-  reserve_margin_critical_pct: z.number().nullish(),
-  low_renewable_fraction: z.number().nullish(),
-  emergency_score: z.number().nullish(),
-  price_spike_ratio: z.number().nullish(),
+  peak_load_ratio: threshold,
+  freq_deviation_hz: threshold,
+  reserve_margin_critical_pct: threshold,
+  low_renewable_fraction: threshold,
+  emergency_score: threshold,
+  price_spike_ratio: threshold,
 });
 
 export const GET = route(async (req, { rt }) => {

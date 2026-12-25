@@ -1,4 +1,4 @@
-// ============================================================================ DSM gateway firmware
+// DSM gateway firmware: relays alerts and answers between the server and itself, and commands the LCU.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -11,12 +11,10 @@
 
 // ── Globals ──
 WebSocketsClient webSocket;
-bool wsConnected = false;
 
 // Where the server is, and how we found out.
 IPAddress serverIp;
 uint16_t  serverPort          = SERVER_PORT;
-bool      resolvedViaMdns     = false;
 bool      mdnsStarted         = false;
 uint8_t   consecutiveFailures = 0;
 
@@ -87,8 +85,9 @@ void connectWiFi() {
   Serial.println(" dBm");
 }
 
-// ── Finding the server ── The server advertises `_dsm._tcp` over mDNS with its port, so this board
-// needs no IP address at all, and a DHCP change on the laptop costs nothing.
+// ── Finding the server ──
+// The server advertises `_dsm._tcp` over mDNS with its port, so this board needs no IP address at
+// all, and a DHCP change on the laptop costs nothing.
 bool resolveServer() {
   if (!mdnsStarted) {
     // The responder has to be running before we can query, even though we only use it to look the
@@ -106,14 +105,12 @@ bool resolveServer() {
       serverIp = MDNS.IP(0);
 #endif
       serverPort = MDNS.port(0);
-      resolvedViaMdns = true;
       Serial.printf("[WS] Server found via mDNS (_%s._%s) -> %s:%u\n", MDNS_SERVICE, MDNS_PROTO,
                     serverIp.toString().c_str(), serverPort);
       return true;
     }
   }
 
-  resolvedViaMdns = false;
   serverPort = SERVER_PORT;
   if (strlen(SERVER_HOST) > 0 && serverIp.fromString(SERVER_HOST)) {
     Serial.printf("[WS] mDNS found nothing; using SERVER_HOST fallback -> %s:%u\n",
@@ -127,8 +124,9 @@ bool resolveServer() {
   return false;
 }
 
-// ── WebSocket (re)start ── Every path that brings the socket up goes through here, so the
-// heartbeat cannot be configured on one and forgotten on another.
+// ── WebSocket (re)start ──
+// Every path that brings the socket up goes through here, so the heartbeat cannot be configured on
+// one and forgotten on another.
 void startWebSocket() {
   // No-op if it was never up.
   webSocket.disconnect();
@@ -145,8 +143,9 @@ void startWebSocket() {
                 serverIp.toString().c_str(), serverPort, SAFE_WS_PATH);
 }
 
-// ── Relay: Admin -> ESP32 -> Consumer ── Logs the admin-approved alert, then immediately forwards
-// it back to the server so it can be fanned out to household phones.
+// ── Relay: Admin -> ESP32 -> Consumer ──
+// Logs the admin-approved alert, then immediately forwards it back to the server so it can be fanned
+// out to household phones.
 void relayAlert(JsonObject alert) {
   const char* severity  = alert["severity"]  | "unknown";
   const char* title     = alert["title"]     | "(no title)";
@@ -171,12 +170,16 @@ void relayAlert(JsonObject alert) {
   out["alert"] = alert;
   String payload;
   serializeJson(out, payload);
-  webSocket.sendTXT(payload);
-  Serial.println("[Relay] forward_alert -> server (for households)");
+  if (webSocket.sendTXT(payload)) {
+    Serial.println("[Relay] forward_alert -> server (for households)");
+  } else {
+    Serial.println("[Relay] forward_alert NOT sent — connection lost, households won't see it");
+  }
 }
 
-// ── Relay: Consumer -> ESP32 -> Admin ── Logs the household's accept/decline, then forwards it
-// back to the server so it can be delivered to the operator.
+// ── Relay: Consumer -> ESP32 -> Admin ──
+// Logs the household's accept/decline, then forwards it back to the server so it can be delivered to
+// the operator.
 void relayResponse(JsonObject response) {
   const char* alertId     = response["alert_id"]     | "(unknown)";
   bool accepted            = response["accepted"]     | false;
@@ -198,10 +201,13 @@ void relayResponse(JsonObject response) {
   out["username"] = username;
   String payload;
   serializeJson(out, payload);
-  webSocket.sendTXT(payload);
+  if (!webSocket.sendTXT(payload)) {
+    // The household will be told its answer was not sent, so the load must not act on it.
+    Serial.println("[Relay] forward_response NOT sent — connection lost, LCU not commanded");
+    return;
+  }
   Serial.println("[Relay] forward_response -> server (for the operator)");
 
-  // Only after the response is on its way to the Admin.
   if (accepted) {
     espnowDispatchAccepted(alertId, username);
   }
@@ -212,14 +218,12 @@ void webSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
   switch (type) {
 
     case WStype_CONNECTED:
-      wsConnected = true;
       consecutiveFailures = 0;
       Serial.printf("[WS] Connected to ws://%s:%u%s\n",
                     serverIp.toString().c_str(), serverPort, SAFE_WS_PATH);
       break;
 
     case WStype_DISCONNECTED:
-      wsConnected = false;
       // Fires on a failed *attempt* as well as on losing an established connection, which is what
       // makes it usable as a "wrong address" signal — loop() re-resolves once these stack up.
       if (consecutiveFailures < 255) consecutiveFailures++;

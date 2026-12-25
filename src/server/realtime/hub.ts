@@ -22,6 +22,31 @@ export interface ResponsePayload {
   username: string;
 }
 
+/** One attached gateway, and what it has been handed but not echoed yet. */
+interface GatewayLink {
+  simulated: boolean;
+  alerts: Map<string, DSMAlert>;
+  responses: Map<string, ResponsePayload>;
+}
+
+// A gateway that never echoes must not grow these without bound; the oldest hand-off goes first.
+const MAX_UNECHOED = 500;
+
+const alertKey = (id: unknown, tick: unknown) => `${id}@${tick}`;
+const responseKey = (r: Record<keyof ResponsePayload, unknown>) =>
+  JSON.stringify([r.alert_id, r.user_id, r.accepted, r.responded_at]);
+
+function remember<T>(map: Map<string, T>, key: string, value: T): void {
+  map.set(key, value);
+  if (map.size > MAX_UNECHOED) map.delete(map.keys().next().value!);
+}
+
+function take<T>(map: Map<string, T> | undefined, key: string): T | null {
+  const value = map?.get(key) ?? null;
+  map?.delete(key);
+  return value;
+}
+
 /** WebSocket close code meaning "your session is bad: stop retrying and sign in again". */
 export const WS_UNAUTHORIZED = 4401;
 
@@ -34,15 +59,42 @@ export class Hub {
   // Who is behind each dashboard socket.
   readonly identities = new Map<WebSocket, Identity>();
 
+  private readonly links = new Map<WebSocket, GatewayLink>();
+
+  /**
+   * The one gateway that alerts and answers are handed to. A real board always beats a simulated
+   * one; between equals the newest wins, because a rebooted board is back before its old socket has
+   * timed out. The others stay attached as standbys.
+   */
+  private get activeGateway(): WebSocket | null {
+    let best: WebSocket | null = null;
+    for (const [ws, link] of this.links) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (!best || !link.simulated || this.links.get(best)!.simulated) best = ws;
+    }
+    return best;
+  }
+
   /** Whether a gateway is attached: the gate every alert path checks. */
   get gatewayConnected(): boolean {
-    return this.pools.gateway.size > 0;
+    return this.activeGateway !== null;
+  }
+
+  /** Whether the gateway in use is `npm run gateway:sim` rather than a board. */
+  get gatewaySimulated(): boolean {
+    const active = this.activeGateway;
+    return active !== null && this.links.get(active)!.simulated;
+  }
+
+  connectGateway(ws: WebSocket, simulated: boolean): void {
+    this.links.set(ws, { simulated, alerts: new Map(), responses: new Map() });
+    this.connect(ws, "gateway");
   }
 
   connect(ws: WebSocket, pool: Pool, identity?: Identity): void {
     this.pools[pool].add(ws);
     if (identity) this.identities.set(ws, identity);
-    const who = identity ? ` [${identity.username}]` : "";
+    const who = identity ? ` [${identity.username}]` : this.links.get(ws)?.simulated ? " [simulated]" : "";
     console.log(`[WS] ${pool} client connected${who}. ${this.counts()}`);
 
     if (pool === "gateway") {
@@ -63,6 +115,7 @@ export class Hub {
   disconnect(ws: WebSocket, pool: Pool): void {
     const had = this.pools[pool].delete(ws);
     this.identities.delete(ws);
+    this.links.delete(ws);
     if (!had) return;
     console.log(`[WS] ${pool} client disconnected. ${this.counts()}`);
     this.announcePoolChange(pool);
@@ -82,13 +135,38 @@ export class Hub {
 
   // ── The gateway-brokered alert path ────────────────────────────────────────
 
-  /** An approved alert goes ONLY to the gateway. Without one, it's dropped. */
-  relayAlertToGateway(alert: DSMAlert): void {
-    this.sendToPool("gateway", JSON.stringify({ type: "relay_alert", alert }));
+  /** An approved alert goes ONLY to the gateway. Without one, it's dropped. Returns whether it left. */
+  relayAlertToGateway(alert: DSMAlert): boolean {
+    const gateway = this.activeGateway;
+    if (!gateway) return false;
+    remember(this.links.get(gateway)!.alerts, alertKey(alert.id, alert.tick), alert);
+    this.sendTo(gateway, JSON.stringify({ type: "relay_alert", alert }), "gateway");
+    return true;
+  }
+
+  /**
+   * Match a gateway's echo to the alert this server handed to that same gateway, once. The echo is
+   * only the confirmation: what phones are sent is the server's own copy.
+   */
+  takeEchoedAlert(ws: WebSocket, echo: { id?: unknown; tick?: unknown }): DSMAlert | null {
+    return take(this.links.get(ws)?.alerts, alertKey(echo.id, echo.tick));
+  }
+
+  /** The same for an answer: the echo has to repeat exactly what was handed over. */
+  takeEchoedResponse(ws: WebSocket, echo: Record<string, unknown>): ResponsePayload | null {
+    return take(this.links.get(ws)?.responses, responseKey(echo as Record<keyof ResponsePayload, unknown>));
+  }
+
+  /** Drop everything in flight, so an echo that lands after a reset can't refill an emptied feed. */
+  forgetInFlight(): void {
+    for (const link of this.links.values()) {
+      link.alerts.clear();
+      link.responses.clear();
+    }
   }
 
   /** Only called when the gateway echoes `forward_alert`. */
-  broadcastPushedAlert(alert: unknown): void {
+  broadcastPushedAlert(alert: DSMAlert): void {
     this.sendToPool("consumer", JSON.stringify({ type: "pushed_alert", alert }));
   }
 
@@ -101,8 +179,12 @@ export class Hub {
   }
 
   /** A household's answer goes ONLY to the gateway. Without one, the admin never hears it. */
-  relayResponseToGateway(response: ResponsePayload): void {
-    this.sendToPool("gateway", JSON.stringify({ type: "relay_response", ...response }));
+  relayResponseToGateway(response: ResponsePayload): boolean {
+    const gateway = this.activeGateway;
+    if (!gateway) return false;
+    remember(this.links.get(gateway)!.responses, responseKey({ ...response }), response);
+    this.sendTo(gateway, JSON.stringify({ type: "relay_response", ...response }), "gateway");
+    return true;
   }
 
   /** Only called when the gateway echoes `forward_response`. */
@@ -130,13 +212,22 @@ export class Hub {
 
   private gatewayStatusMsg(): string {
     // `esp32_status` is the historical wire name; the pages switch on it.
-    return JSON.stringify({ type: "esp32_status", connected: this.gatewayConnected });
+    return JSON.stringify({
+      type: "esp32_status",
+      connected: this.gatewayConnected,
+      simulated: this.gatewaySimulated,
+    });
   }
 
   broadcastGatewayStatus(): void {
     const msg = this.gatewayStatusMsg();
     this.sendToPool("admin", msg);
     this.sendToPool("consumer", msg);
+    // Tells a simulated gateway whether it is in use or standing by. Boards aren't sent this.
+    const active = this.activeGateway;
+    for (const [ws, link] of [...this.links]) {
+      if (link.simulated) this.sendTo(ws, JSON.stringify({ type: "gateway_role", active: ws === active }), "gateway");
+    }
   }
 
   private clientCountMsg(): string {
@@ -222,6 +313,7 @@ export class Hub {
   private reap(ws: WebSocket, pool: Pool): void {
     if (this.pools[pool].delete(ws)) {
       this.identities.delete(ws);
+      this.links.delete(ws);
       this.announcePoolChange(pool);
     }
   }

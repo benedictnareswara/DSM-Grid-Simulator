@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import {
   apiListUsers,
@@ -11,6 +11,9 @@ import {
 } from "@/hooks/useGridWebSocket";
 import type { User, UserStatus } from "@/lib/types";
 import { useAuth } from "@/hooks/useAuth";
+import { useFetched } from "@/hooks/useFetched";
+import { LoadError } from "@/components/LoadError";
+import { useAdminSocket } from "../GridSocketProvider";
 import { PageHeader } from "@/components/PageHeader";
 import { Pager } from "@/components/Pager";
 import { fmt } from "@/lib/format";
@@ -23,27 +26,15 @@ const LIMIT = 50;
 /** Every account, and the actions on them. */
 export default function AccountsPage() {
   const { user: me } = useAuth();
-  const [users, setUsers] = useState<User[] | null>(null);
   const [status, setStatus] = useState<string>("");
   const [offset, setOffset] = useState(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    apiListUsers()
-      .then((r) => {
-        if (!cancelled) setUsers(r);
-      })
-      .catch(() => {
-        if (!cancelled) setUsers([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [nonce]);
+  const { accountsNonce, connectionNonce } = useAdminSocket();
+  const load = useFetched("accounts", `${nonce}|${accountsNonce}|${connectionNonce}`, apiListUsers);
+  const users = load.data;
 
   const act = useCallback(
     async (u: User, fn: (id: string) => Promise<MutationResult>, verb: string) => {
@@ -92,7 +83,7 @@ export default function AccountsPage() {
           setStatus("");
           setOffset(0);
         }}
-        trailing={`${matching.length} matching`}
+        trailing={users ? `${matching.length} matching` : undefined}
       >
         <FilterSelect
           value={status}
@@ -105,9 +96,11 @@ export default function AccountsPage() {
         />
       </FilterBar>
 
-      {users === null ? (
-        <div className="ds-skeleton ds-skeleton--table" />
-      ) : shown.length === 0 ? (
+      <LoadError what="accounts" from={load} />
+
+      {load.loading ? (
+        <div className="ds-skeleton ds-skeleton--table" role="status" aria-label="Loading accounts" />
+      ) : users === null ? null : shown.length === 0 ? (
         <div className="ds-card">
           <div className="ds-empty">
             <strong>No accounts</strong>
@@ -182,7 +175,7 @@ export default function AccountsPage() {
                       ) : (
                         <button
                           className="ds-btn ds-btn--sm"
-                          // Disabled rather than hidden: the backend refuses it anyway, and a
+                          // Disabled rather than hidden: the server refuses it anyway, and a
                           // button that vanishes is more confusing than one that is visibly
                           // unavailable.
                           disabled={busyId === u.id || u.id === me?.id}
@@ -203,7 +196,7 @@ export default function AccountsPage() {
         </div>
       )}
 
-      <Pager offset={offset} limit={LIMIT} count={shown.length} onChange={setOffset} />
+      {load.data && <Pager offset={offset} limit={LIMIT} count={shown.length} onChange={setOffset} />}
     </div>
   );
 }

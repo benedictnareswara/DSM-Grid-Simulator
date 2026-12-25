@@ -1,5 +1,4 @@
-// ============================================================================ DSM gateway: tuning
-// constants.
+// DSM gateway: tuning constants.
 
 #ifndef CONFIG_H
 #define CONFIG_H
@@ -12,8 +11,7 @@
 #define SERIAL_BAUD 115200
 
 // WebSocket reconnect
-#define WS_RECONNECT_INTERVAL_MS   3000
-#define WS_RECONNECT_MAX_BACKOFF_MS 30000
+#define WS_RECONNECT_INTERVAL_MS 3000
 
 // Wi-Fi connect timeout
 #define WIFI_CONNECT_TIMEOUT_MS 15000
@@ -44,7 +42,7 @@
 // This board is both the DSM gateway and the central controller: it holds the server WebSocket and
 // drives the LCU directly.
 
-// Where the LCU listens.
+// Where the LCU listens. 0 = on whatever channel our shared access point uses.
 #define LCU_CHANNEL 0
 
 // How many times to ask the radio to change channel before calling it refused.
@@ -56,7 +54,8 @@
 // How long to wait for the radio-level ack before giving up and returning to the STA's channel.
 #define ESPNOW_ACK_TIMEOUT_MS 50
 
-// The LCU's TOTAL capacity in watts.
+// How long after an unacked command the LCU's own "GOT" still counts as its answer.
+#define ESPNOW_GOT_TIMEOUT_MS 2000
 
 // How many in-flight alerts keep their setpoint.
 #define ESPNOW_THROTTLE_CACHE_SIZE 8

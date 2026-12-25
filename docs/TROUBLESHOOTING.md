@@ -9,6 +9,10 @@ networks, `.env` changed without re-flashing, or a MAC address is wrong. The ser
 **`Your .env is missing or invalid`** when running `npm run dev`
 Run `npm run setup`. It writes `.env` and generates the secrets.
 
+**`still has the placeholder from .env.example`**
+A copied `.env.example` holds public values that anyone could sign in with. Run `npm run setup` to
+replace them, then re-flash the gateway if you use one.
+
 **I lost the admin password**
 It's in `.env` as `ADMIN_PASSWORD`, but only if you haven't changed it in the app since.
 If you have, stop the server, delete `data/dsm.db` (this erases all accounts and history), and

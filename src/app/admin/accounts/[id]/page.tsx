@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -10,9 +10,11 @@ import {
   apiSuspendUser,
   apiReinstateUser,
 } from "@/hooks/useGridWebSocket";
-import type { UserProfile } from "@/lib/types";
 import { useAuth } from "@/hooks/useAuth";
-import { duration, idr, kwh } from "@/lib/domain";
+import { useFetched } from "@/hooks/useFetched";
+import { LoadError } from "@/components/LoadError";
+import { useAdminSocket } from "../../GridSocketProvider";
+import { duration, idr, kwh, plainTitle } from "@/lib/domain";
 import { PageHeader } from "@/components/PageHeader";
 import { fmt } from "@/lib/format";
 import { Notice } from "@/components/Notice";
@@ -23,8 +25,6 @@ export default function AccountProfilePage() {
   const id = params?.id ?? "";
   const { user: me } = useAuth();
 
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
   const [pw, setPw] = useState("");
   const [pwConfirm, setPwConfirm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -32,23 +32,11 @@ export default function AccountProfilePage() {
   const [busy, setBusy] = useState(false);
   const [nonce, setNonce] = useState(0);
 
-  useEffect(() => {
-    if (!id) return;
-    let cancelled = false;
-    apiGetUserProfile(id)
-      .then((p) => {
-        if (!cancelled) {
-          setProfile(p);
-          setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [id, nonce]);
+  const { historyNonce, accountsNonce } = useAdminSocket();
+  const load = useFetched(id, `${nonce}|${historyNonce}|${accountsNonce}`, async () => ({
+    // Null inside a successful load: the server answered, and there is no such account.
+    profile: await apiGetUserProfile(id),
+  }));
 
   const act = useCallback(
     async (fn: (id: string) => Promise<{ ok: boolean; status: number; message?: string }>, verb: string) => {
@@ -70,9 +58,9 @@ export default function AccountProfilePage() {
     setNotice(null);
     const res = await apiSetUserPassword(id, pw);
     if (!res.ok) {
-      setError(res.body?.detail?.message ?? `Could not set the password (HTTP ${res.status}).`);
+      setError(res.message ?? `Could not set the password (HTTP ${res.status}).`);
     } else {
-      setNotice(res.body?.message ?? "Password updated.");
+      setNotice(res.message ?? "Password updated.");
       setPw("");
       setPwConfirm("");
     }
@@ -80,7 +68,7 @@ export default function AccountProfilePage() {
     setNonce((n) => n + 1);
   }, [id, pw]);
 
-  if (loading) {
+  if (load.loading) {
     return (
       <div className="ds-page">
         <PageHeader title="Account" back={{ href: "/admin/accounts", label: "Accounts" }} />
@@ -99,6 +87,16 @@ export default function AccountProfilePage() {
     );
   }
 
+  if (load.data === null) {
+    return (
+      <div className="ds-page">
+        <PageHeader title="Account" back={{ href: "/admin/accounts", label: "Accounts" }} />
+        <LoadError what="this account" from={load} />
+      </div>
+    );
+  }
+
+  const { profile } = load.data;
   if (!profile) {
     return (
       <div className="ds-page">
@@ -106,7 +104,7 @@ export default function AccountProfilePage() {
         <div className="ds-card">
           <div className="ds-empty">
             <strong>No such account</strong>
-            It may have been deleted. <Link href="/admin/accounts">Back to accounts</Link>
+            It may have been deleted. <Link href="/admin/accounts" className="ds-link-strong">Back to accounts</Link>
           </div>
         </div>
       </div>
@@ -125,6 +123,7 @@ export default function AccountProfilePage() {
         back={{ href: "/admin/accounts", label: "Accounts" }}
       />
 
+      <LoadError what="this account" from={load} />
       {error && <Notice tone="error" title={error} />}
       {notice && !error && <Notice>{notice}</Notice>}
 
@@ -285,7 +284,7 @@ export default function AccountProfilePage() {
                   The list below had no heading, so it read as four more summary rows rather than as
                   individual answers.
               */}
-              <p className="ds-eyebrow ds-eyebrow--spaced">Recent answers</p>
+              <h3 className="ds-subhead ds-subhead--spaced">Recent answers</h3>
 
               {profile.recent_responses.length === 0 ? (
                 <div className="ds-empty">
@@ -295,7 +294,7 @@ export default function AccountProfilePage() {
               ) : (
                 profile.recent_responses.map((r) => (
                   <div key={r.id} className="ds-row">
-                    <span>{r.alert_title}</span>
+                    <span>{plainTitle(r.alert_title)}</span>
                     <span
                       className={`ds-badge ${
                         r.accepted ? "ds-badge--accepted" : "ds-badge--declined"

@@ -1,19 +1,24 @@
 import { z } from "zod";
 import type { Parameter, Severity } from "@/lib/types";
 import { markPushed, recordTrigger } from "@/server/alerts/store";
-import { recordAudit } from "@/server/audit";
+import { gatewayDetail, recordAudit } from "@/server/audit";
 import { AUDIT } from "@/server/db/schema";
 import { PARAMETERS, SEVERITIES } from "@/server/grid/constants";
 import { shedFromSetpoint, throttleWindowMinutes } from "@/server/grid/incentives";
 import { ApiError, clientIp, json, readBody, requireAdmin, route } from "@/server/http";
+
+// One day, and far above any load this drives: they only catch a slipped digit.
+const MAX_WINDOW_MINUTES = 24 * 60;
+const MAX_REDUCTION_W = 1_000_000;
 
 // The operator picks what kind of alert and how hard; the server builds the rest from the live
 // grid.
 const Body = z.object({
   parameter: z.string(),
   severity: z.string(),
-  duration_minutes: z.number().int().nullish(),
-  target_reduction_w: z.number().nullish(),
+  duration_minutes: z.number().int().max(MAX_WINDOW_MINUTES).nullish(),
+  // Zero or less would be stored as an ask for no energy, which the incentive model then pays as 1 kWh.
+  target_reduction_w: z.number().positive().max(MAX_REDUCTION_W).nullish(),
 });
 
 /** Compose an alert by hand and push it down the ordinary path. */
@@ -54,7 +59,7 @@ export const POST = route(async (req, { rt }) => {
     detail: {
       severity: alert.severity,
       tick: alert.tick,
-      esp32_connected: connected,
+      ...gatewayDetail(rt.hub),
       composed: true,
       duration_minutes: alert.duration_minutes,
       target_reduction_w: alert.target_reduction_w,
@@ -63,7 +68,7 @@ export const POST = route(async (req, { rt }) => {
   });
   rt.hub.relayAlertToGateway(alert);
   return json({
-    message: connected ? "Alert relayed to ESP32 gateway" : "No ESP32 gateway connected — alert was not delivered",
+    message: connected ? "Alert relayed to the gateway" : "No gateway connected — alert was not delivered",
     esp32_connected: connected,
     alert,
   });

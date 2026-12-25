@@ -13,6 +13,9 @@ export const THRESHOLDS: Readonly<Thresholds> = DEFAULT_THRESHOLDS;
 
 export type ThresholdKey = keyof Thresholds;
 
+// PLN low-voltage nominal, which the pipeline rescales the measured voltage to.
+export const NOMINAL_VOLTAGE_V = 220;
+
 // Retail = wholesale × this.
 export const RETAIL_MARGIN = 1.35;
 

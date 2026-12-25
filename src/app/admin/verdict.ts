@@ -16,7 +16,7 @@ export interface OperatorVerdict {
 }
 
 /** No readings. */
-function unknownFor(phase: SimulationPhase | undefined): OperatorVerdict {
+function unknownFor(phase: SimulationPhase): OperatorVerdict {
   const detail =
     phase === "paused"
       ? "The run is paused, so no readings are arriving. Resume to see live grid state."
@@ -24,7 +24,7 @@ function unknownFor(phase: SimulationPhase | undefined): OperatorVerdict {
         ? "Connected, waiting for the first tick to arrive."
         : phase === "finished"
           ? "The run reached the end of the dataset. Reset to start it again."
-          : "No readings yet. Start the simulation, or check that the backend is running.";
+          : "No readings yet. Start the simulation to see them.";
 
   return { level: "unknown", headline: "Waiting for telemetry", detail, cause: null };
 }
@@ -91,8 +91,20 @@ const CONDITIONS: {
 /** Summarise the grid for the operator: a level, a headline and the reason. */
 export function getOperatorVerdict(
   state: GridState | null,
-  phase?: SimulationPhase
+  phase: SimulationPhase,
+  connected: boolean
 ): OperatorVerdict {
+  // The last reading says nothing about the grid now, least of all that it is stable.
+  if (!connected) {
+    return {
+      level: "unknown",
+      headline: state ? "Connection lost" : "Connecting",
+      detail: state
+        ? `The trace and gauges stop at ${state.timestamp}, the last reading received.`
+        : "Waiting to reach the server.",
+      cause: null,
+    };
+  }
   if (!state?.parameters) return unknownFor(phase);
   const p = state.parameters;
 

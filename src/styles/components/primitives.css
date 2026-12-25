@@ -136,8 +136,8 @@ a.ds-card__head:hover {
   font-weight: 400;
 }
 
-/* A quiet label above a block. */
-.ds-eyebrow {
+/* Heads a block inside a card. */
+.ds-subhead {
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text-faint);
@@ -157,7 +157,7 @@ a.ds-card__head:hover {
   gap: var(--sp-1);
 }
 
-.ds-eyebrow--spaced {
+.ds-subhead--spaced {
   margin-top: var(--sp-4);
   margin-bottom: var(--sp-1);
 }
@@ -329,15 +329,25 @@ a.ds-card__head:hover {
 }
 
 .ds-badge--offline,
+.ds-badge--failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .ds-badge--sending {
-  background: var(--surface-2);
   color: var(--text-muted);
   animation: ds-tag-pulse 1.2s ease-in-out infinite;
 }
 
+/* Works, but it is not the board: never the green of a real gateway. */
+.ds-badge--simulated {
+  background: var(--sev-info-soft);
+  color: var(--sev-info);
+}
+
 .ds-badge--declined {
   background: var(--surface-3);
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 
 .ds-dot {
@@ -349,12 +359,21 @@ a.ds-card__head:hover {
 }
 
 /*
- * Offline reads as hollow as well as grey, so the state survives a greyscale print and a red-green
- * deficiency alike.
+ * Each state has its own shape, so it survives a greyscale print and a red-green deficiency: live is
+ * a filled dot, offline hollow, simulated half full, unknown a dash.
  */
 .ds-badge--offline .ds-dot {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.ds-badge--simulated .ds-dot {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.ds-badge--unknown .ds-dot {
+  height: 2px;
 }
 
 /* ── Metric ─────────────────────────────────────────────────────────── */
@@ -514,7 +533,8 @@ select.ds-input,
   align-items: flex-start;
   gap: var(--sp-3);
   padding: var(--sp-3) var(--sp-4);
-  background: var(--accent-soft);
+  /* Not the accent: a red wash reads as an error. */
+  background: var(--sev-info-soft);
   border-radius: var(--r);
   font-size: var(--fs-sm);
   line-height: 1.5;
@@ -636,8 +656,13 @@ select.ds-input,
   animation: ds-in 220ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-.ds-alert--dimmed {
-  opacity: 0.55;
+/* Set back by losing its severity colour, not by fading, which took the text below 3:1. */
+.ds-alert.ds-alert--dimmed {
+  border-left-color: var(--border-strong);
+}
+.ds-alert--dimmed .ds-alert__sev,
+.ds-alert--dimmed .ds-alert__title {
+  color: var(--text-muted);
 }
 
 .ds-alert__strip {
@@ -656,7 +681,7 @@ select.ds-input,
 
 .ds-alert__time {
   font-size: var(--fs-2xs);
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 
 .ds-alert--info {
@@ -747,6 +772,17 @@ select.ds-input,
   line-height: 1.5;
 }
 
+.ds-alert__ask {
+  font-size: var(--fs-md);
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.ds-alert__problem {
+  font-size: var(--fs-sm);
+  color: var(--danger);
+}
+
 .ds-alert__tags {
   display: flex;
   flex-wrap: wrap;
@@ -813,7 +849,7 @@ select.ds-input,
 
 @keyframes ds-tag-pulse {
   50% {
-    opacity: 0.55;
+    opacity: 0.8;
   }
 }
 
@@ -876,12 +912,14 @@ select.ds-input,
   line-height: 1.5;
 }
 
-.ds-sheet__note {
-  padding: var(--sp-3) var(--sp-4);
-  background: var(--surface-3);
-  font-size: var(--fs-xs);
-  color: var(--text-muted);
-  line-height: 1.5;
+/* Focused by script when the buttons it replaces go away; it is not itself a control. */
+.ds-alert__outcome:focus {
+  outline: none;
+}
+
+/* Still there to take focus and announce changes, without the gap a visible block would get. */
+.ds-alert__outcome:empty {
+  margin-bottom: calc(-1 * var(--sp-3));
 }
 
 /* ── Outcome ────────────────────────────────────────────────────────── */
@@ -894,7 +932,7 @@ select.ds-input,
   line-height: 1.5;
 }
 
-.ds-outcome--declined {
+.ds-outcome--quiet {
   background: var(--surface-2);
   color: var(--text-muted);
 }

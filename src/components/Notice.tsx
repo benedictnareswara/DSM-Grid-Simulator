@@ -27,10 +27,14 @@ export function Notice({
   className?: string;
 }) {
   return (
-    <div className={`ds-notice ${TONE_CLASS[tone]} ${className}`.trim()}>
+    // Errors interrupt a screen reader; anything else waits its turn.
+    <div
+      className={`ds-notice ${TONE_CLASS[tone]} ${className}`.trim()}
+      role={tone === "error" ? "alert" : "status"}
+    >
       <div className="ds-notice__body">
         {title && <strong>{title}</strong>}
-        {title && children ? <p className="ds-notice__text">{children}</p> : children}
+        {title && children ? <div className="ds-notice__text">{children}</div> : children}
       </div>
       {onDismiss && (
         <button

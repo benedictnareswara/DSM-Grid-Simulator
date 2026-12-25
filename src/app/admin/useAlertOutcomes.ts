@@ -2,12 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DELIVERY_GRACE_MS } from "@/lib/constants";
-import {
-  apiIgnoreAlert,
-  apiPushAlert,
-} from "@/hooks/useGridWebSocket";
+import { apiIgnoreAlert, apiPushAlert, errorText } from "@/hooks/useGridWebSocket";
+import { alertKey } from "@/lib/live";
+import { resolveOutcome, type Outcome } from "@/lib/outcome";
 import type { DSMAlert, PersistedAlert } from "@/lib/types";
-import { keyOf, type Outcome } from "./AlertRow";
+
+/** A copy of `record` with `key` set, or removed when there is no value for it. */
+function withEntry<T>(record: Record<string, T>, key: string, value: T | null | undefined): Record<string, T> {
+  const next = { ...record };
+  if (value) next[key] = value;
+  else delete next[key];
+  return next;
+}
 
 /** Who decides what happened to an alert, and the actions that change it. */
 export function useAlertOutcomes({
@@ -20,6 +26,7 @@ export function useAlertOutcomes({
 }) {
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
   const [pushing, setPushing] = useState<Set<string>>(new Set());
+  const [problems, setProblems] = useState<Record<string, string>>({});
 
   // Memoised because `outcomeOf` closes over it: rebuilding the Map every render would give every
   // AlertRow a new callback identity on every tick.
@@ -28,23 +35,9 @@ export function useAlertOutcomes({
     [stored]
   );
 
-  /** An alert's outcome, local action taking precedence over what autopush already did to it. */
   const outcomeOf = useCallback(
-    (alert: DSMAlert): Outcome | null => {
-      const key = keyOf(alert);
-      const local = outcomes[key];
-      const row = storedByKey.get(key);
-
-      // A click's optimistic mark only stands until the database has a settled answer.
-      if (local && !(local === "sending" && row?.outcome && row.outcome !== "sending")) return local;
-      if (row?.outcome) return row.outcome as Outcome;
-      if (row) return null; // known to the database, and genuinely pending
-
-      // Tick payloads only say autopush *handed it over*, not that it arrived.
-      if (alert.auto_push_status === "sent") return "sending";
-      if (alert.auto_push_status === "esp32_offline") return "failed-gateway";
-      return null;
-    },
+    (alert: DSMAlert): Outcome | null =>
+      resolveOutcome(alert, outcomes[alertKey(alert)], storedByKey.get(alertKey(alert))),
     [outcomes, storedByKey]
   );
 
@@ -57,23 +50,25 @@ export function useAlertOutcomes({
     return () => clearTimeout(t);
   }, [awaitingEcho, stored, onMutated]);
 
+  /** Record what a click led to on one row: its expected outcome, or none, and what went wrong. */
+  const mark = useCallback((key: string, outcome: Outcome | null, problem?: string) => {
+    setOutcomes((prev) => withEntry(prev, key, outcome));
+    setProblems((prev) => withEntry(prev, key, problem));
+  }, []);
+
   /** Push (or re-push) one alert. */
   const pushAlert = useCallback(
     async (alert: DSMAlert) => {
-      const key = keyOf(alert);
+      const key = alertKey(alert);
       setPushing((prev) => new Set(prev).add(key));
-
-      let outcome: Outcome = "failed-request";
       try {
         const result = await apiPushAlert(alert);
         // A push with no gateway attached returns 200 with esp32_connected false — fail-closed, the
         // alert was dropped, not delivered.
-        outcome = result?.esp32_connected ? "sending" : "failed-gateway";
+        mark(key, result.esp32_connected ? "sending" : "failed-gateway");
       } catch (err) {
-        console.error("Push alert failed:", err);
+        mark(key, "failed-request", errorText(err));
       }
-
-      setOutcomes((prev) => ({ ...prev, [key]: outcome }));
       setPushing((prev) => {
         const next = new Set(prev);
         next.delete(key);
@@ -81,45 +76,32 @@ export function useAlertOutcomes({
       });
       onMutated();
     },
-    [onMutated]
+    [mark, onMutated]
   );
 
-  /** Ignore persists. */
-  const ignoreAlert = useCallback(
-    async (alert: DSMAlert) => {
-      setOutcomes((prev) => ({ ...prev, [keyOf(alert)]: "ignored" }));
+  /** Ignore, or undo it. Shown at once, and taken back with a reason if the server refuses. */
+  const setIgnored = useCallback(
+    async (alert: DSMAlert, ignored: boolean) => {
+      const key = alertKey(alert);
+      mark(key, ignored ? "ignored" : null);
       try {
-        await apiIgnoreAlert(alert.id, alert.tick, true);
+        await apiIgnoreAlert(alert.id, alert.tick, ignored);
       } catch (err) {
-        console.error("Ignore failed:", err);
+        mark(key, null, `Could not ${ignored ? "ignore this" : "undo the ignore"}. ${errorText(err)}`);
       }
       onMutated();
     },
-    [onMutated]
+    [mark, onMutated]
   );
-
-  const undoIgnore = useCallback(
-    async (alert: DSMAlert) => {
-      setOutcomes((prev) => {
-        const next = { ...prev };
-        delete next[keyOf(alert)];
-        return next;
-      });
-      try {
-        await apiIgnoreAlert(alert.id, alert.tick, false);
-      } catch (err) {
-        console.error("Undo ignore failed:", err);
-      }
-      onMutated();
-    },
-    [onMutated]
-  );
+  const ignoreAlert = useCallback((alert: DSMAlert) => setIgnored(alert, true), [setIgnored]);
+  const undoIgnore = useCallback((alert: DSMAlert) => setIgnored(alert, false), [setIgnored]);
 
   /** A reset purges every feed, so these outcomes describe alerts that are gone. */
   const clear = useCallback(() => {
     setOutcomes({});
+    setProblems({});
     setPushing(new Set());
   }, []);
 
-  return { outcomeOf, pushAlert, ignoreAlert, undoIgnore, pushing, clear };
+  return { outcomeOf, pushAlert, ignoreAlert, undoIgnore, pushing, problems, clear };
 }

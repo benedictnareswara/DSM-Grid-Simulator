@@ -9,6 +9,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocket } from "ws";
+import * as approve from "@/app/api/admin/users/[id]/approve/route";
+import * as login from "@/app/api/auth/login/route";
+import * as register from "@/app/api/auth/register/route";
 import { resetEnvCache } from "@/server/env";
 import { bootRuntime } from "@/server/bootstrap";
 import { createSocketServer } from "@/server/realtime/sockets";
@@ -47,6 +50,27 @@ export async function call(
   });
   const res = await handler(req, { params: Promise.resolve(opts.params ?? {}) } as never);
   return { status: res.status, body: await res.json() };
+}
+
+export async function signIn(username: string, password: string): Promise<string> {
+  return (await call(login.POST, { body: { username, password } })).body.access_token;
+}
+
+/** Register a household, approve it and sign it in. */
+export async function addHousehold(adminToken: string, username: string): Promise<{ id: string; token: string }> {
+  const password = `${username}-password`;
+  const reg = await call(register.POST, { body: { username, email: `${username}@example.com`, password } });
+  await call(approve.POST, { token: adminToken, params: { id: reg.body.user.id } });
+  return { id: reg.body.user.id, token: await signIn(username, password) };
+}
+
+/** Wait until something is true, for effects that no message announces. */
+export async function until(check: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for a condition");
+    await new Promise((r) => setTimeout(r, 5));
+  }
 }
 
 /** A real HTTP server with only the WebSocket endpoints attached. */

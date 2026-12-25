@@ -59,7 +59,7 @@ export const POST = route(async (req, { rt }) => {
     detail: {
       severity: alert.severity,
       tick: alert.tick,
-      ...gatewayDetail(rt),
+      ...gatewayDetail(rt.hub),
       composed: true,
       duration_minutes: alert.duration_minutes,
       target_reduction_w: alert.target_reduction_w,

@@ -244,6 +244,19 @@ describe("a household's answer", () => {
     expect(await answers()).toMatchObject([{ accepted: false }]);
   });
 
+  it("is not readable in the audit log before the gateway echoes it", async () => {
+    const gw = await gateway({ echo: false });
+    const alert = await compose();
+    gw.send(forwardAlert({ alert }));
+    await phone.next("pushed_alert", (m) => m.alert.id === alert.id);
+    await answer(alert.id, true);
+    gw.ws.close();
+    await until(() => !rt.hub.gatewayConnected);
+    await answer(alert.id, true);
+    const entries = (await call(audit.GET, { token: adminToken, path: "/?action=alert.respond&limit=2" })).body;
+    expect(entries.map((e: Json) => e.detail)).toEqual([{ esp32_connected: false }, { esp32_connected: true }]);
+  });
+
   it("keeps its time and bonus when the same answer is sent again", async () => {
     await gateway();
     const alert = await deliver();

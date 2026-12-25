@@ -25,7 +25,8 @@ export const POST = route<{ params: Promise<{ id: string }> }>(async (req, { rt,
     targetType: "alert",
     targetId: id,
     targetLabel: id,
-    detail: { accepted, ...gatewayDetail(rt) },
+    // Not which way they answered: the operator may only learn that from the gateway's echo.
+    detail: gatewayDetail(rt.hub),
     ip: clientIp(req),
   });
   rt.hub.relayResponseToGateway({

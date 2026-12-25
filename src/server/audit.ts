@@ -2,7 +2,7 @@
 
 import type { Conn } from "./db/client";
 import { auditLog, type UserRow } from "./db/schema";
-import type { Runtime } from "./runtime";
+import type { Hub } from "./realtime/hub";
 
 export interface AuditInput {
   actor?: Pick<UserRow, "id" | "username"> | null;
@@ -14,10 +14,10 @@ export interface AuditInput {
 }
 
 /** Which gateway carried an alert or answer. A simulated one is named, so the record can't pass for hardware. */
-export function gatewayDetail(rt: Runtime): Record<string, unknown> {
+export function gatewayDetail(hub: Hub): Record<string, unknown> {
   return {
-    esp32_connected: rt.hub.gatewayConnected,
-    ...(rt.hub.gatewaySimulated ? { simulated_gateway: true } : {}),
+    esp32_connected: hub.gatewayConnected,
+    ...(hub.gatewaySimulated ? { simulated_gateway: true } : {}),
   };
 }
 

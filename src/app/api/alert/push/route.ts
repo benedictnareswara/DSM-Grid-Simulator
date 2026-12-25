@@ -22,7 +22,7 @@ export const POST = route(async (req, { rt }) => {
     targetType: "alert",
     targetId: alert.id,
     targetLabel: alert.title,
-    detail: { severity: alert.severity, tick: alert.tick, ...gatewayDetail(rt) },
+    detail: { severity: alert.severity, tick: alert.tick, ...gatewayDetail(rt.hub) },
     ip: clientIp(req),
   });
   rt.hub.relayAlertToGateway(alert);

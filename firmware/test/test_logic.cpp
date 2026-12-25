@@ -184,13 +184,36 @@ static void testUnackedCommand() {
   UnackedCommand unacked;
   CHECK(unacked.matchGot(100, 2000)[0] == '\0');
 
-  unacked.set("a", 0xFFFFFFF0u);
+  // Across the millis() wrap.
+  unacked.sent("a", false, 0xFFFFFFF0u);
   CHECK(strcmp(unacked.matchGot(0x10, 2000), "a") == 0);
   CHECK(unacked.matchGot(5000, 2000)[0] == '\0');
 
-  unacked.set("a", 100);
-  unacked.clear();
-  CHECK(unacked.matchGot(150, 2000)[0] == '\0');
+  unacked.sent("a", false, 10000);
+  unacked.settle();
+  CHECK(unacked.matchGot(10050, 2000)[0] == '\0');
+}
+
+// "GOT" carries no alert id. Crediting a's to b would mark b as running when the LCU never got it,
+// and no later accept would send it.
+static void testGotOfAnEarlierCommand() {
+  UnackedCommand unacked;
+  unacked.sent("a", true, 1000);
+  unacked.sent("b", false, 1100);
+  CHECK(unacked.matchGot(1110, 2000)[0] == '\0');
+
+  // Retrying b doesn't make a's answer any less likely to be the one heard.
+  unacked.sent("b", false, 1200);
+  CHECK(unacked.matchGot(1210, 2000)[0] == '\0');
+
+  // Once a's has had its time, a "GOT" can only be b's.
+  unacked.sent("b", false, 4000);
+  CHECK(strcmp(unacked.matchGot(4010, 2000), "b") == 0);
+
+  // A probe is answered with "GOT" too.
+  unacked.sent("", true, 10000);
+  unacked.sent("c", false, 10100);
+  CHECK(unacked.matchGot(10110, 2000)[0] == '\0');
 }
 
 int main() {
@@ -200,6 +223,7 @@ int main() {
   testEventWindow();
   testSetpointCache();
   testUnackedCommand();
+  testGotOfAnEarlierCommand();
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }

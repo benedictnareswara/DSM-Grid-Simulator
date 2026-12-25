@@ -54,23 +54,37 @@ class SetpointCache {
 };
 
 // A command whose radio ack never came may still have reached the LCU: only the ack was lost. The
-// LCU's own "GOT" settles it, so the next household's accept doesn't restart the window.
+// LCU's own "GOT" settles it, so the next household's accept doesn't restart the window. "GOT" names
+// no alert, so while one could still be on its way for a different command, it settles nothing.
 class UnackedCommand {
  public:
-  void set(const char* alertId, uint32_t nowMs) {
+  // Call after every command sent, acked or not. A probe has no alert: pass "".
+  void sent(const char* alertId, bool acked, uint32_t nowMs) {
+    if (anySent_ && strcmp(alertId_, alertId) != 0) {
+      otherSent_ = true;
+      otherSentMs_ = sentMs_;
+    }
     strncpy(alertId_, alertId, sizeof(alertId_) - 1);
+    anySent_ = true;
     sentMs_ = nowMs;
+    waiting_ = !acked;
   }
-  void clear() { alertId_[0] = '\0'; }
+  void settle() { waiting_ = false; }
 
-  // The alert a "GOT" heard now belongs to, or "" if it answers nothing we're waiting on.
+  // The alert a "GOT" heard now must belong to, or "" if that isn't certain.
   const char* matchGot(uint32_t nowMs, uint32_t withinMs) const {
-    return nowMs - sentMs_ <= withinMs ? alertId_ : "";
+    if (!waiting_ || nowMs - sentMs_ > withinMs) return "";
+    if (otherSent_ && nowMs - otherSentMs_ <= withinMs) return "";
+    return alertId_;
   }
 
  private:
   char     alertId_[sizeof(Setpoint::alertId)] = {};
   uint32_t sentMs_ = 0;
+  uint32_t otherSentMs_ = 0;  // the last command before that for a different alert
+  bool     anySent_ = false;
+  bool     otherSent_ = false;
+  bool     waiting_ = false;
 };
 
 #endif

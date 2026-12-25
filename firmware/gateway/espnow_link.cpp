@@ -40,7 +40,7 @@ static void beginEvent(Setpoint* slot) {
   slot->commanded = true;
   event.start(millis(), slot->durationMs());
   strcpy(eventAlertId, slot->alertId);
-  unacked.clear();
+  unacked.settle();
 }
 
 // ── Callback state ──────────────────────────────────────────────────────────
@@ -364,9 +364,10 @@ bool espnowDispatchAccepted(const char* alertId, const char* username) {
                 runLevel, slot->watts, (float)LCU_TOTAL_CAPACITY_W,
                 (unsigned long)durationMs);
 
-  if (!sendCommandToLcu(runLevel, durationMs)) {
+  bool acked = sendCommandToLcu(runLevel, durationMs);
+  unacked.sent(slot->alertId, acked, millis());
+  if (!acked) {
     // Left uncommanded, unless the LCU's own "GOT" shows that only the ack was lost.
-    unacked.set(slot->alertId, millis());
     Serial.println("[ESP-NOW] LCU did NOT ack — not marked commanded, a later accept will retry");
     return false;
   }
@@ -385,7 +386,6 @@ static void sweepForLcu() {
   Serial.println("[ESP-NOW] drops any event it is running, then goes to 0%.");
 
   const PowerCommand probe = {100.0f, 1};
-  unacked.clear();   // the probe's "GOT" must not be taken for an earlier command's
 
   uint8_t found = 0;
   for (uint8_t ch = 1; ch <= 13; ch++) {
@@ -396,6 +396,9 @@ static void sweepForLcu() {
                   acked ? "ACK  <<< the LCU is here" : "no ack");
     if (acked && !found) found = ch;
   }
+
+  // The LCU answers probes with "GOT" too; it must not be taken for a real command's.
+  unacked.sent("", true, millis());
 
   setRadioChannel(staChannel);
 
@@ -429,13 +432,13 @@ static void broadcastProbe() {
   }
 
   const PowerCommand probe = {100.0f, 1};
-  unacked.clear();
   xQueueReset(strangers);
 
   for (int i = 0; i < 5; i++) {
     esp_now_send(bcastMac, (const uint8_t*)&probe, sizeof(probe));
     delay(5);
   }
+  unacked.sent("", true, millis());
 
   // Stay put long enough for the LCU's own reply to come back.
   Serial.println("[ESP-NOW] listening 800 ms for a reply...");

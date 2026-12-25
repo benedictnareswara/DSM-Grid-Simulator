@@ -202,7 +202,7 @@ export function acceptStreak(db: Conn, userId: string, before?: SQL): number {
 
 /**
  * Upsert this household's answer (one vote per household) and snapshot its streak. Returns whether
- * there was a delivered alert to answer.
+ * there was a delivered alert to answer and no newer answer to it.
  */
 export function recordResponse(
   db: DB,
@@ -224,10 +224,12 @@ export function recordResponse(
         .from(alertResponses)
         .where(and(eq(alertResponses.alertId, alertRow.id), eq(alertResponses.userId, userId)))
         .get();
+      const when = parseIso(respondedAt);
+      // Two gateways can hold one answer each, so an older one may be echoed after its replacement.
+      if (previous && previous.respondedAt > when) return false;
       // Repeating the same answer changes nothing, so the first tap keeps its time and its bonus.
       if (previous?.accepted === accepted) return true;
 
-      const when = parseIso(respondedAt);
       // A changed answer counts only accepts of alerts that came before this one: otherwise going
       // back to flip an old alert would earn it the streak built up since.
       const earlier = previous

@@ -257,6 +257,25 @@ describe("a household's answer", () => {
   });
 });
 
+describe("an answer changed while the first one is still in the air", () => {
+  it("keeps the newer answer when a slower gateway echoes the older one last", async () => {
+    const slow = await gateway({ echo: false, simulated: true });
+    const alert = await compose();
+    slow.send(forwardAlert({ alert }));
+    await phone.next("pushed_alert", (m) => m.alert.id === alert.id);
+    await answer(alert.id, true);
+    const held = await slow.next("relay_response");
+    await gateway();
+    await new Promise((r) => setTimeout(r, 5));
+    await answered(alert.id, false);
+    slow.send(forwardResponse(held));
+    await settled(slow);
+    await settled(phone);
+    expect(await answers()).toMatchObject([{ accepted: false }]);
+    expect(phone.messages.filter((m) => m.type === "my_response")).toHaveLength(1);
+  });
+});
+
 describe("the streak", () => {
   const streaks = async () => {
     const saved = (await call(savingsMine.GET, { token: household.token })).body.current_streak;

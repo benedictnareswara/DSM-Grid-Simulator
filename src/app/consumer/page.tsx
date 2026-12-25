@@ -16,8 +16,8 @@ import { useTheme } from "@/hooks/useTheme";
 import { cardState, needsAnswer, nextChange, speedBonusLeft, type Answer, type CardState } from "@/lib/answers";
 import { capturedFraction, getVerdict, idr, kwh, multiplier, plainTitle } from "@/lib/domain";
 import type { GatewayState } from "@/lib/gateway";
-import { alertKey } from "@/lib/live";
-import type { DSMAlert, PersistedAlert, User } from "@/lib/types";
+import { alertKey, fromPersisted } from "@/lib/live";
+import type { DSMAlert, User } from "@/lib/types";
 import { GatewayBadge } from "@/components/GatewayBadge";
 import { LoadError } from "@/components/LoadError";
 import { Metric } from "@/components/Metric";
@@ -28,29 +28,6 @@ import { BrinEmblem } from "@/components/Brand";
 import { AlertCard } from "./AlertCard";
 import { NotificationNotice } from "./NotificationNotice";
 import { useAnswers, useNow } from "./useAnswers";
-
-/** A persisted alert, back in the shape the UI already renders. */
-function fromPersisted(row: PersistedAlert): DSMAlert {
-  return {
-    id: row.alert_id,
-    tick: row.tick,
-    timestamp: row.timestamp,
-    severity: row.severity,
-    parameter: row.parameter,
-    title: row.title,
-    message: row.message,
-    incentive: row.incentive ?? undefined,
-    value: row.value,
-    threshold: row.threshold,
-    reward_idr_per_kwh: row.reward_idr_per_kwh,
-    // Must be copied, or a *restored* alert loses what it asks for and the pre-answer preview reads
-    // "no bill credit applies to this alert" for one worth thousands of rupiah.
-    expected_shed_kwh: row.expected_shed_kwh,
-    duration_minutes: row.duration_minutes,
-    target_reduction_w: row.target_reduction_w,
-    received_at: row.delivered_at ? Date.parse(row.delivered_at) : undefined,
-  };
-}
 
 /** Grid conditions in household language, for the savings breakdown. */
 const PARAMETER_LABELS: Record<string, string> = {
@@ -108,12 +85,13 @@ function HouseholdApp({ user, onLogout }: { user: User; onLogout: () => void }) 
   const history = useFetched(`alerts|${resetNonce}`, connectionNonce, async (signal) => {
     const settleLive = snapshotLive();
     const rows = await apiGetMyAlertHistory();
+    const loadedAt = Date.now();
     if (!signal.aborted) settleLive();
     const answers: Record<string, Answer> = {};
     for (const row of rows) {
       if (row.my_response != null) answers[row.alert_id] = row.my_response ? "accepted" : "declined";
     }
-    return { alerts: rows.map(fromPersisted), answers };
+    return { alerts: rows.map((row) => fromPersisted(row, loadedAt)), answers };
   });
   const answered = Object.values(remoteDecisions)
     .map((d) => d.respondedAt)

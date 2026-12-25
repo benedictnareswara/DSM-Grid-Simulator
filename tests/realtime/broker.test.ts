@@ -223,6 +223,15 @@ describe("a household's answer", () => {
     expect(await answers()).toMatchObject([{ username: "rini", accepted: false }]);
   });
 
+  it("comes with the alert's age on the server's clock, for a phone whose own clock is wrong", async () => {
+    await gateway();
+    const alert = await deliver();
+    setAlert(alert.id, { deliveredAt: new Date(Date.now() - 60_000) });
+    const [row] = (await call(mine.GET, { token: household.token })).body;
+    expect(row.delivered_ago_ms).toBeGreaterThanOrEqual(60_000);
+    expect(row.delivered_ago_ms).toBeLessThan(65_000);
+  });
+
   it("is refused for an alert that was never delivered", async () => {
     await gateway({ echo: false });
     const alert = await compose();

@@ -27,5 +27,11 @@ export const GET = route(async (req, { rt }) => {
       .all();
     for (const r of answers) if (r.userId === user.id) mine.set(r.alertId, r.accepted);
   }
-  return json(rows.map((a) => alertItem(a, [], { myResponse: mine.get(a.id) ?? null })));
+  const now = Date.now();
+  return json(
+    rows.map((a) => ({
+      ...alertItem(a, [], { myResponse: mine.get(a.id) ?? null }),
+      delivered_ago_ms: now - a.deliveredAt!.getTime(),
+    })),
+  );
 });

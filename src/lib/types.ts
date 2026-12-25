@@ -182,6 +182,8 @@ export interface PersistedAlert {
   auto_pushed: boolean;
   push_attempts: number;
   delivered_at?: string | null;
+  /** How long ago that was by the server's clock. Consumer endpoint only: a phone's may be wrong. */
+  delivered_ago_ms?: number;
   ignored_at?: string | null;
   /** null means pending — nobody has acted on it yet. */
   outcome?: AlertOutcome | null;
